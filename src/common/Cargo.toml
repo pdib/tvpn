@@ -21,6 +21,5 @@ aes-gcm.workspace = true   # Encryption
 rand.workspace = true      # Random number generation
 bytes.workspace = true     # Byte buffer handling
 bincode.workspace = true   # Binary serialization
-
-# Additional crypto dependencies
-sha2 = "0.10" # SHA-256 for key derivation
+sha2.workspace = true      # Additional crypto dependency
+chrono.workspace = true    # Date and time handling

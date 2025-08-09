@@ -11,6 +11,7 @@ name = "tvpn-client" # Name of the executable file
 path = "main.rs"     # Entry point file
 
 [dependencies]
+chrono.workspace = true
 # Our shared common library
 tvpn-common = { path = "../common" }
 
@@ -22,6 +23,7 @@ log.workspace = true        # Logging interface
 env_logger.workspace = true # Logging implementation
 anyhow.workspace = true     # Error handling
 socket2.workspace = true    # Network sockets
+#chrono.workspace = true     # Date and time handling
 
 # Windows-specific dependencies (only compile on Windows)
 [target.'cfg(windows)'.dependencies]

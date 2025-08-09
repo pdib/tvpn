@@ -30,6 +30,7 @@ clap = { version = "4.0", features = ["derive"] } # Command line arguments
 # Logging
 log = "0.4"         # Logging interface
 env_logger = "0.11" # Logging implementation
+chrono = "0.4.41"   # Date and time handling
 
 # Error handling
 anyhow = "1.0"    # Easy error handling
@@ -38,6 +39,7 @@ thiserror = "1.0" # Custom error types
 # Cryptography - shared between client and server
 aes-gcm = "0.10" # AES encryption in GCM mode
 rand = "0.8"     # Generate random numbers
+sha2 = "0.10"    # SHA-256 for key derivation
 
 # Networking
 socket2 = "0.5" # Low-level socket operations

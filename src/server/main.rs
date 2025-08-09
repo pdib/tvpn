@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Initialize encryption/decryption with same PSK as client
     let crypto = Arc::new(TvpnCrypto::new("test-shared-secret-key-2024"));
-    println!("✓ Encryption/Decryption initialized with test PSK");
+    println!("✓ Encryption/Decryption initialized with harcoded PSK");
 
     // Initialize packet forwarder for outbound traffic
     let forwarder = forwarding::PacketForwarder::new()?;

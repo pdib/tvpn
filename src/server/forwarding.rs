@@ -4,7 +4,10 @@
 //! and routing them to their actual destinations
 
 use std::net::Ipv4Addr;
-use std::process::Command;
+
+// Import for socket option size calculation
+#[cfg(unix)]
+use std::mem;
 
 /// Packet forwarder that injects IP packets into the network stack
 pub struct PacketForwarder {
@@ -30,20 +33,16 @@ impl PacketForwarder {
 
     /// Check if we have the necessary privileges for packet injection
     fn check_privileges() -> bool {
-        // On Windows, check if running as administrator
-        #[cfg(windows)]
-        {
-            // Try to create a test process that requires admin rights
-            match Command::new("net").args(&["session"]).output() {
-                Ok(_) => true, // Command succeeded, likely admin
-                Err(_) => false,
-            }
-        }
-
-        // On Unix systems, check if running as root
+        // On Linux, check if running as root
         #[cfg(unix)]
         {
             unsafe { libc::getuid() == 0 }
+        }
+
+        // When compiling on Windows (for development), assume no privileges
+        #[cfg(windows)]
+        {
+            false
         }
 
         // Fallback for other systems
@@ -108,60 +107,89 @@ impl PacketForwarder {
         ip_packet: &[u8],
         info: &PacketInfo,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        #[cfg(windows)]
-        {
-            // On Windows, we'd need to use raw sockets or WinDivert
-            // For now, simulate since it requires complex setup
-            let length = ip_packet.len();
-            println!(
-                "  💻 [Windows] Would inject packet via raw socket/WinDivert with length: {length}"
-            );
-            self.simulate_forwarding(info)
-        }
-
-        #[cfg(unix)]
-        {
-            // On Linux, we can use a TUN interface or raw sockets
-            self.inject_via_raw_socket(ip_packet, info)
-        }
-
-        #[cfg(not(any(windows, unix)))]
-        {
-            println!("  ❓ [Unknown OS] Packet injection not implemented");
-            self.simulate_forwarding(info)
-        }
+        // Server runs exclusively on Linux - use raw socket injection
+        self.inject_via_raw_socket(ip_packet, info)
     }
 
-    /// Inject packet via raw socket (Linux/Unix)
-    #[cfg(unix)]
+    /// Inject packet via raw socket (Linux)
+    #[allow(unused_variables)] // ip_packet only used on Unix systems
     fn inject_via_raw_socket(
         &self,
         ip_packet: &[u8],
         info: &PacketInfo,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::net::UdpSocket;
+        println!("  🐧 [Linux] Injecting packet via raw socket");
 
-        // For demonstration, we'll create a UDP socket to the destination
-        // In a real implementation, you'd use raw sockets or TUN interface
+        // Check if we have enough privileges for raw socket operations (Linux only)
+        #[cfg(unix)]
+        {
+            if unsafe { libc::geteuid() } != 0 {
+                return Err("Raw socket injection requires root privileges".into());
+            }
 
-        println!("  🐧 [Linux] Injecting packet via network stack");
+            // Create raw IP socket
+            let sockfd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW) };
+            if sockfd < 0 {
+                let errno = unsafe { *libc::__errno_location() };
+                return Err(format!("Failed to create raw socket (errno: {})", errno).into());
+            }
 
-        // This is a simplified approach - real implementation would:
-        // 1. Create raw socket with socket(AF_INET, SOCK_RAW, IPPROTO_RAW)
-        // 2. Set IP_HDRINCL option
-        // 3. Send the complete IP packet
+            // Set IP_HDRINCL option to include IP header in packet
+            let opt_val: libc::c_int = 1;
+            let result = unsafe {
+                libc::setsockopt(
+                    sockfd,
+                    libc::IPPROTO_IP,
+                    libc::IP_HDRINCL,
+                    &opt_val as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            
+            if result < 0 {
+                let errno = unsafe { *libc::__errno_location() };
+                unsafe { libc::close(sockfd); }
+                return Err(format!("Failed to set IP_HDRINCL option (errno: {})", errno).into());
+            }
 
-        // For now, just validate that we can reach the destination
-        match std::net::TcpStream::connect_timeout(
-            &format!("{}:80", info.dst_ip).parse()?,
-            std::time::Duration::from_millis(100),
-        ) {
-            Ok(_) => println!("  ✅ Destination {} is reachable", info.dst_ip),
-            Err(_) => println!(
-                "  ⚠️  Destination {} may not be reachable on port 80",
-                info.dst_ip
-            ),
+            // Create destination sockaddr_in structure
+            let mut dest_addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            dest_addr.sin_family = libc::AF_INET as libc::sa_family_t;
+            dest_addr.sin_port = 0; // Not used for raw sockets
+            dest_addr.sin_addr.s_addr = u32::from(info.dst_ip).to_be();
+
+            // Send the packet
+            let bytes_sent = unsafe {
+                libc::sendto(
+                    sockfd,
+                    ip_packet.as_ptr() as *const libc::c_void,
+                    ip_packet.len(),
+                    0,
+                    &dest_addr as *const _ as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                )
+            };
+
+            // Close socket
+            unsafe { libc::close(sockfd); }
+            
+            if bytes_sent < 0 {
+                let errno = unsafe { *libc::__errno_location() };
+                return Err(format!("Failed to send packet via raw socket (errno: {})", errno).into());
+            }
+
+            if bytes_sent as usize != ip_packet.len() {
+                return Err(format!(
+                    "Partial packet send: {} of {} bytes sent", 
+                    bytes_sent, 
+                    ip_packet.len()
+                ).into());
+            }
+
+            println!("  ✅ Raw packet injected: {} bytes sent", bytes_sent);
         }
+
+        println!("     Route: {} -> {} ({})", info.src_ip, info.dst_ip, info.protocol_name);
 
         Ok(())
     }

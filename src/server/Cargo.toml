@@ -1,0 +1,45 @@
+# Linux VPN server application
+[package]
+name = "tvpn-server"
+# Inherit version and edition from workspace
+version.workspace = true
+edition.workspace = true
+
+# This creates an executable binary
+[[bin]]
+name = "tvpn-server" # Name of the executable file
+path = "main.rs"     # Entry point file
+
+[dev-dependencies]
+tvpn-common = { path = "../common" }
+
+[dependencies]
+# Our shared common library
+tvpn-common = { path = "../common" }
+
+# Shared workspace dependencies
+tokio.workspace = true      # Async runtime
+toml.workspace = true       # Configuration parsing
+clap.workspace = true       # Command line arguments
+log.workspace = true        # Logging interface
+env_logger.workspace = true # Logging implementation
+anyhow.workspace = true     # Error handling
+socket2.workspace = true    # Network sockets
+
+[target.'cfg(windows)'.dependencies]
+# Packet capture library - intercept network packets
+pcap = "1.0" # Wrapper around Npcap/WinPcap
+
+# Linux-specific dependencies (only compile on Unix systems)
+[target.'cfg(unix)'.dependencies]
+# Packet capture library for Linux
+pcap = "2.0"
+
+# TUN/TAP interface creation - virtual network interfaces
+tun = "0.6" # Create TUN interfaces for packet injection
+
+# Unix system calls - needed for network configuration
+nix = { version = "0.29", features = ["net"] }
+
+# System calls for privilege checking
+libc = "0.2"

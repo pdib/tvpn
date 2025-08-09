@@ -1,0 +1,26 @@
+# Common library shared between client and server
+[package]
+name = "tvpn-common"
+# Inherit version and edition from workspace
+version.workspace = true
+edition.workspace = true
+
+# This creates a library crate (not an executable)
+[lib]
+name = "tvpn_common" # Library name (underscores for Rust naming)
+path = "lib.rs"      # Entry point file
+
+[dependencies]
+# All dependencies inherit versions from workspace
+serde.workspace = true     # Serialization
+toml.workspace = true      # Configuration file parsing
+anyhow.workspace = true    # Error handling
+thiserror.workspace = true # Custom error types
+log.workspace = true       # Logging
+aes-gcm.workspace = true   # Encryption
+rand.workspace = true      # Random number generation
+bytes.workspace = true     # Byte buffer handling
+bincode.workspace = true   # Binary serialization
+
+# Additional crypto dependencies
+sha2 = "0.10" # SHA-256 for key derivation

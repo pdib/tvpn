@@ -1,0 +1,44 @@
+# Windows VPN client application
+[package]
+name = "tvpn-client"
+# Inherit version and edition from workspace
+version.workspace = true
+edition.workspace = true
+
+# This creates an executable binary
+[[bin]]
+name = "tvpn-client" # Name of the executable file
+path = "main.rs"     # Entry point file
+
+[dependencies]
+# Our shared common library
+tvpn-common = { path = "../common" }
+
+# Shared workspace dependencies
+tokio.workspace = true      # Async runtime
+toml.workspace = true       # Configuration parsing
+clap.workspace = true       # Command line arguments
+log.workspace = true        # Logging interface
+env_logger.workspace = true # Logging implementation
+anyhow.workspace = true     # Error handling
+socket2.workspace = true    # Network sockets
+
+# Windows-specific dependencies (only compile on Windows)
+[target.'cfg(windows)'.dependencies]
+# Packet capture library - intercept network packets
+pcap = "1.0" # Wrapper around Npcap/WinPcap
+
+# Windows API access - needed for network interface operations
+windows = { version = "0.58", features = [
+    "Win32_Foundation",                 # Basic Windows types
+    "Win32_NetworkManagement_IpHelper", # Network interface info
+] }
+
+# Examples for the client
+[[example]]
+name = "integration_test"
+path = "examples/integration_test.rs"
+
+[[example]]
+name = "bidirectional_test"
+path = "examples/bidirectional_test.rs"

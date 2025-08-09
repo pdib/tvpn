@@ -1,0 +1,23 @@
+[Unit]
+Description=TVPN Server - Encrypted VPN Server
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/tvpn
+ExecStart=/opt/tvpn/tvpn-server
+Restart=always
+RestartSec=5
+Environment=TVPN_PORT=8080
+Environment=RUST_LOG=info
+
+# Security settings
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/tvpn
+
+[Install]
+WantedBy=multi-user.target

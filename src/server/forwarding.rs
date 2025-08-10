@@ -4,15 +4,16 @@
 //! and routing them to their actual destinations
 
 use std::net::Ipv4Addr;
-
-// Import for socket option size calculation
-#[cfg(unix)]
-use std::mem;
+use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Packet forwarder that injects IP packets into the network stack
 pub struct PacketForwarder {
     /// Whether we have root/admin privileges for packet injection
     has_privileges: bool,
+    /// Maps client IP addresses to their tunnel addresses for return traffic
+    client_routes: Arc<Mutex<HashMap<Ipv4Addr, SocketAddr>>>,
 }
 
 impl PacketForwarder {
@@ -28,7 +29,10 @@ impl PacketForwarder {
             println!("✓ Real packet forwarding enabled");
         }
 
-        Ok(Self { has_privileges })
+        Ok(Self { 
+            has_privileges,
+            client_routes: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     /// Check if we have the necessary privileges for packet injection
@@ -50,7 +54,47 @@ impl PacketForwarder {
         false
     }
 
+    /// Register a client for return traffic routing
+    /// 
+    /// Maps the client's real IP (from packet headers) to their tunnel address.
+    /// This enables routing return traffic back to the correct client.
+    /// 
+    /// # Arguments
+    /// * `client_ip` - The client's real IP address (source IP from their packets)
+    /// * `tunnel_addr` - The client's UDP tunnel address (where to send encrypted returns)
+    /// 
+    /// # Example
+    /// When client 192.168.1.100:12345 sends a packet with source IP 192.168.1.100,
+    /// we register: 192.168.1.100 → 192.168.1.100:12345
+    /// 
+    /// Later, when internet responds to 192.168.1.100, we know to route it back
+    /// to the tunnel address 192.168.1.100:12345
+    pub fn register_client(&self, client_ip: Ipv4Addr, tunnel_addr: SocketAddr) {
+        let mut routes = self.client_routes.lock().unwrap();
+        routes.insert(client_ip, tunnel_addr);
+        println!("📝 Registered client route: {} → {}", client_ip, tunnel_addr);
+        println!("   Return traffic for {} will be sent to tunnel {}", client_ip, tunnel_addr);
+    }
+
+    /// Get shared reference to client routes for return traffic capture
+    pub fn get_client_routes(&self) -> Arc<Mutex<HashMap<Ipv4Addr, SocketAddr>>> {
+        Arc::clone(&self.client_routes)
+    }
+
     /// Forward an IP packet to its destination
+    /// 
+    /// This function injects the decrypted IP packet into the Linux network stack.
+    /// The packet retains its original source IP (client's real IP) and destination IP.
+    /// 
+    /// # How Linux NAT Makes This Work:
+    /// 1. We inject: 192.168.1.100 → 8.8.8.8 (original client packet)
+    /// 2. Linux NAT: 4.190.168.64 → 8.8.8.8 (automatic outbound translation + conntrack entry)
+    /// 3. Internet responds: 8.8.8.8 → 4.190.168.64 (to server's public IP)
+    /// 4. Linux NAT: 8.8.8.8 → 192.168.1.100 (automatic return translation via conntrack)
+    /// 5. Our BPF filter captures: dst host 192.168.1.100 (Linux delivered with original client IP)
+    /// 
+    /// The key insight: Linux connection tracking automatically handles the NAT reversal,
+    /// so return traffic arrives with the original client IP as the destination.
     pub fn forward_packet(&self, ip_packet: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         // Parse the IP header to get destination info
         let packet_info = self.parse_ip_packet(ip_packet)?;

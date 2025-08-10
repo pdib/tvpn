@@ -1,0 +1,24 @@
+{
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug Client",
+      "program": "${workspaceFolder}/target/debug/${input:binaryName}",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "rust: cargo build"
+    }
+  ],
+  "inputs": [
+    {
+      "type": "pickString",
+      "id": "binaryName",
+      "description": "Select the binary to debug",
+      "options": [
+        "tvpn-client",
+        "tvpn-server"
+      ]
+    }
+  ]
+}

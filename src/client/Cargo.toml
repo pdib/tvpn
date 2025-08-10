@@ -23,12 +23,12 @@ log.workspace = true        # Logging interface
 env_logger.workspace = true # Logging implementation
 anyhow.workspace = true     # Error handling
 socket2.workspace = true    # Network sockets
-#chrono.workspace = true     # Date and time handling
 
 # Windows-specific dependencies (only compile on Windows)
 [target.'cfg(windows)'.dependencies]
 # Packet capture library - intercept network packets
-pcap = "1.0" # Wrapper around Npcap/WinPcap
+pcap = "1.0"        # Wrapper around Npcap/WinPcap
+windivert = "0.6"   # Windows packet capture and interception
 
 # Windows API access - needed for network interface operations
 windows = { version = "0.58", features = [

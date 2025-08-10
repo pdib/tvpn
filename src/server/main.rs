@@ -34,8 +34,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize packet forwarder for outbound traffic
     let forwarder = forwarding::PacketForwarder::new()?;
 
-    // Initialize return traffic capture
-    let mut return_capture = capture::ReturnTrafficCapture::new()?;
+    // Initialize return traffic capture with shared client routes
+    let mut return_capture = capture::ReturnTrafficCapture::new(forwarder.get_client_routes())?;
     return_capture.start_capture()?;
 
     // Bind to the specified address
@@ -106,11 +106,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
 
                             // Register client for return traffic (use source IP as client identifier)
+                            //
+                            // Key insight: We register the mapping client_real_ip → client_tunnel_address
+                            // 
+                            // Example: Client 192.168.1.100:12345 sends packet with source IP 192.168.1.100
+                            // We register: 192.168.1.100 → 192.168.1.100:12345
+                            //
+                            // Later when return traffic arrives (e.g., 8.8.8.8 → 192.168.1.100),
+                            // we look up 192.168.1.100 in the table and route it back to 192.168.1.100:12345
+                            //
+                            // The sender variable contains the client's UDP tunnel address
+                            // The src_ip variable contains the client's real IP from the packet header
                             if let Ok(client_ip) = src_ip.parse::<Ipv4Addr>() {
-                                // TODO: Get this from the return capture instance
+                                forwarder.register_client(client_ip, sender);
                                 println!(
-                                    "  📝 Client registered for return traffic: {}",
-                                    client_ip
+                                    "  📝 Client registered for return traffic: {} → {}",
+                                    client_ip, sender
                                 );
                             }
 

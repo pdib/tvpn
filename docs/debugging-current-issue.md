@@ -64,18 +64,60 @@ ping -c 1 192.168.1.100
 
 ### 4. Manual Traffic Testing
 
-**Monitor return traffic in real-time:**
-```bash
-# In terminal 1:
-sudo tcpdump -i any -n "dst host 192.168.1.100"
+**ISSUE IDENTIFIED**: Source IP spoofing with `hping3 -a` doesn't work on many systems due to security restrictions. The packet shows the actual interface IP (10.0.0.4) instead of the spoofed IP (192.168.1.100).
 
-# In terminal 2, simulate injected packet:
-sudo hping3 -S -a 192.168.1.100 -p 80 -c 1 8.8.8.8
+**Better approach - Test with proper routing:**
+
+First, add the client IP to loopback to make it locally routable:
+```bash
+# Add client IP to loopback interface
+sudo ip addr add 192.168.1.100/32 dev lo
+
+# Verify it's added
+ip addr show lo
 ```
 
-If this works, you should see:
-- Outgoing packet from 192.168.1.100 → 8.8.8.8
-- Return packet from 8.8.8.8 → 192.168.1.100
+Then test traffic generation:
+```bash
+# In terminal 1 - Monitor return traffic:
+sudo tcpdump -i any -n "dst host 192.168.1.100"
+
+# In terminal 2 - Generate outbound traffic FROM the client IP:
+# Use netcat to make a real connection from the client IP
+sudo ip netns exec default bash -c "
+  # Bind to the client IP and make a connection
+  curl --interface 192.168.1.100 --connect-timeout 5 http://8.8.8.8:80/ || true
+"
+```
+
+**Alternative using raw sockets (if available):**
+```bash
+# Create a raw socket connection that properly routes
+python3 -c "
+import socket
+import time
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP)
+s.bind(('192.168.1.100', 0))
+# This will generate proper outbound traffic with correct source IP
+"
+```
+
+**Expected results:**
+- Outgoing: 192.168.1.100 → 8.8.8.8 (now with correct source)
+- Return: 8.8.8.8 → 192.168.1.100 (should appear if NAT/routing works)
+
+**Simpler test - Direct packet injection:**
+If the above doesn't work, test the BPF filter directly:
+```bash
+# In terminal 1 - Monitor for ANY traffic to client subnet:
+sudo tcpdump -i any -n "dst net 192.168.1.0/24"
+
+# In terminal 2 - Inject a packet directly to the client IP:
+sudo ip route get 192.168.1.100  # Should show route via lo
+ping -c 1 192.168.1.100           # This should generate return traffic
+```
+
+The key insight: Your system's real IP is 10.0.0.4, so return traffic from external servers will naturally go there, not to 192.168.1.100 unless you have proper NAT rules that rewrite the destination.
 
 ### 5. Connection Tracking Verification
 

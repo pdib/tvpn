@@ -3,6 +3,8 @@
 //! Receives encrypted packets from client and decrypts them
 
 use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{SocketAddr, TcpStream};
+use std::process::Command;
 use std::sync::Arc;
 use std::thread;
 use tvpn_common::crypto::TvpnCrypto;
@@ -30,6 +32,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize encryption/decryption with same PSK as client
     let crypto = Arc::new(TvpnCrypto::new("test-shared-secret-key-2024"));
     println!("✓ Encryption/Decryption initialized with harcoded PSK");
+
+    // Get the IP of the interface we'll use for forwarding.
+    let interface_ip_str = std::env::var("TVPN_INTERFACE_IP").unwrap_or_else(|_| {
+        // Try to get the default interface IP automatically using Linux commands
+        match get_default_interface_ip() {
+            Ok(ip) => ip,
+            Err(_) => "127.0.0.1".to_string(), // Fallback to localhost
+        }
+    });
+
+    println!("✓ Using interface IP: {}", interface_ip_str);
+    let interface_ip: Ipv4Addr = interface_ip_str.parse().unwrap();
 
     // Initialize packet forwarder for outbound traffic
     let forwarder = forwarding::PacketForwarder::new()?;
@@ -75,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("  📄 Original IP packet: {} bytes", ip_packet.len());
 
                         // Show decrypted IP packet in hex
-                        let ip_preview_len = std::cmp::min(20, ip_packet.len());
+                        let ip_preview_len = std::cmp::min(120, ip_packet.len());
                         let ip_hex: String = ip_packet[..ip_preview_len]
                             .iter()
                             .map(|b| format!("{:02x}", b))
@@ -108,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             // Register client for return traffic (use source IP as client identifier)
                             //
                             // Key insight: We register the mapping client_real_ip → client_tunnel_address
-                            // 
+                            //
                             // Example: Client 192.168.1.100:12345 sends packet with source IP 192.168.1.100
                             // We register: 192.168.1.100 → 192.168.1.100:12345
                             //
@@ -126,7 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
 
                             // FORWARD THE PACKET TO ITS DESTINATION!
-                            match forwarder.forward_packet(&ip_packet) {
+                            match forwarder.forward_packet(&ip_packet, sender, &interface_ip) {
                                 Ok(()) => {
                                     println!("  🎉 Outbound packet forwarded successfully!");
                                 }
@@ -207,4 +221,40 @@ fn handle_return_traffic(
     })?;
 
     Ok(())
+}
+
+/// Get the IP address of the default network interface using Linux commands
+fn get_default_interface_ip() -> Result<String, Box<dyn std::error::Error>> {
+    // Get default route interface
+    let output = Command::new("ip")
+        .args(&["route", "show", "default"])
+        .output()?;
+
+    let route_output = String::from_utf8(output.stdout)?;
+
+    // Parse interface name from "default via ... dev <interface> ..."
+    let interface = route_output
+        .split_whitespace()
+        .skip_while(|&word| word != "dev")
+        .nth(1)
+        .ok_or("Could not find default interface")?;
+
+    // Get IP address of the interface
+    let output = Command::new("ip")
+        .args(&["addr", "show", interface])
+        .output()?;
+
+    let addr_output = String::from_utf8(output.stdout)?;
+
+    // Parse IP from "inet <ip>/prefix ..."
+    for line in addr_output.lines() {
+        if let Some(inet_pos) = line.find("inet ") {
+            let ip_part = &line[inet_pos + 5..];
+            if let Some(slash_pos) = ip_part.find('/') {
+                return Ok(ip_part[..slash_pos].trim().to_string());
+            }
+        }
+    }
+
+    Err("Could not parse interface IP".into())
 }

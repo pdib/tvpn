@@ -5,7 +5,7 @@
       "request": "launch",
       "name": "Debug Client",
       "program": "${workspaceFolder}/target/debug/${input:binaryName}",
-      "args": [],
+      "args": ["--server=4.190.168.64:8080"],
       "cwd": "${workspaceFolder}",
       "preLaunchTask": "rust: cargo build"
     }

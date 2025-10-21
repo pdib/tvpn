@@ -74,7 +74,7 @@ impl ReturnTrafficCapture {
         // Find the loopback interface since our routes send return traffic to 'lo'
         let device = devices
             .iter()
-            .find(|d| d.name == "lo" || d.desc.as_deref().unwrap_or("").contains("Loopback"))
+            .find(|d| d.name == "eth0" || d.desc.as_deref().unwrap_or("").contains("Loopback"))
             .cloned()
             .or_else(|| {
                 println!("⚠️  Loopback device not found, trying default device");

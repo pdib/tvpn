@@ -84,6 +84,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("✓ UDP tunnel ready");
 
         let intercept_packets = true;
+        // Start capturing packets
+        let mut packet_count = 0;
 
         if intercept_packets {
             println!("\nStarting packet interception...");
@@ -98,16 +100,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     loop {
                         match wdv.recv(Some(&mut buffer)) {
                             Ok(packet) => {
-                                println!("🤌 Intercepted {} bytes", packet.data.len());
-                                // Reinject it as-is
-                                match wdv.send(&packet) {
-                                    Ok(_) => {
-                                        println!("✓ Re-injected packet");
-                                    }
-                                    Err(e) => {
-                                        eprintln!("✗ Failed to reinject packet: {}", e);
-                                    }
-                                }
+                                packet_count += 1;
+                                // WinDivert captures the packet without its Ethernet header
+                                let packet_data = &packet.data;
+                                println!("Packet #{}: {} bytes", packet_count, packet_data.len());
+
+                                // Encrypt and send packet to vpn
+                                encrypt_and_send_packet(&crypto, &tunnel, packet_data);
+
+                                // // Reinject it as-is
+                                // match wdv.send(&packet) {
+                                //     Ok(_) => {
+                                //         println!("✓ Re-injected packet");
+                                //     }
+                                //     Err(e) => {
+                                //         eprintln!("✗ Failed to reinject packet: {}", e);
+                                //     }
+                                // }
                             }
                             Err(e) => {
                                 eprintln!("✗ Failed to receive packet: {}", e);
@@ -140,30 +149,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("✓ Capture session opened successfully!");
             println!("✓ BPF filter applied: {}", filter);
 
-            // Start capturing packets
-            let mut packet_count = 0;
             loop {
                 match cap.next_packet() {
                     Ok(packet) => {
                         packet_count += 1;
+                        let packet_data = &packet.data;
 
-                        // Basic packet info
-                        println!("Packet #{}: {} bytes", packet_count, packet.data.len());
+                        // pcap captures the Ethernet frame with its Ethernet header.
+                        // We can use the first 14 bytes to read MAC addresses and EtherType.
+                        if packet_data.len() >= 14 {
+                            // Show first few bytes in hex for debugging
+                            let preview_len = std::cmp::min(64, packet_data.len());
+                            let hex_preview: String = packet_data[..preview_len]
+                                .iter()
+                                .map(|b| format!("{:02x}", b))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            println!("  Data preview: {}", hex_preview);
 
-                        // Show first few bytes in hex for debugging
-                        let preview_len = std::cmp::min(20, packet.data.len());
-                        let hex_preview: String = packet.data[..preview_len]
-                            .iter()
-                            .map(|b| format!("{:02x}", b))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        println!("  Data preview: {}", hex_preview);
-
-                        // Basic Ethernet frame parsing (just to see if it works)
-                        if packet.data.len() >= 14 {
-                            let dst_mac = &packet.data[0..6];
-                            let src_mac = &packet.data[6..12];
-                            let ethertype = u16::from_be_bytes([packet.data[12], packet.data[13]]);
+                            // Basic Ethernet frame parsing (just to see if it works)
+                            let dst_mac = &packet_data[0..6];
+                            let src_mac = &packet_data[6..12];
+                            let ethertype = u16::from_be_bytes([packet_data[12], packet_data[13]]);
 
                             println!(
                                 "  Src MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
@@ -193,83 +200,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     _ => "Other",
                                 }
                             );
-
-                            // BPF already filtered for outbound IPv4, so parse directly
-                            if let Some(ip_header) = packet::Ipv4Header::parse(&packet.data[14..]) {
-                                // Extract the raw IP packet (this is what we'll tunnel!)
-                                let ip_packet = &packet.data[14..];
-
-                                println!(
-                                    "  🚀 TUNNEL THIS: {} -> {} ({})",
-                                    ip_header.src_ip_string(),
-                                    ip_header.dst_ip_string(),
-                                    ip_header.protocol_name()
-                                );
-                                println!(
-                                    "  📦 IP packet: {} bytes (ready for encryption)",
-                                    ip_packet.len()
-                                );
-
-                                // Show first few bytes of the IP packet
-                                let ip_preview_len = std::cmp::min(16, ip_packet.len());
-                                let ip_hex: String = ip_packet[..ip_preview_len]
-                                    .iter()
-                                    .map(|b| format!("{:02x}", b))
-                                    .collect::<Vec<_>>()
-                                    .join(" ");
-                                println!("  🔒 IP data: {}", ip_hex);
-
-                                // ENCRYPT THE PACKET!
-                                match crypto.encrypt_packet(ip_packet) {
-                                    Ok((nonce, encrypted_data)) => {
-                                        println!("  ✅ Encrypted successfully!");
-                                        println!("     Nonce: {} bytes", nonce.len());
-                                        println!(
-                                            "     Encrypted: {} bytes (includes auth tag)",
-                                            encrypted_data.len()
-                                        );
-
-                                        // Show encrypted data preview
-                                        let enc_preview_len =
-                                            std::cmp::min(16, encrypted_data.len());
-                                        let enc_hex: String = encrypted_data[..enc_preview_len]
-                                            .iter()
-                                            .map(|b| format!("{:02x}", b))
-                                            .collect::<Vec<_>>()
-                                            .join(" ");
-                                        println!("     Encrypted data: {}", enc_hex);
-
-                                        // SEND TO VPN SERVER via UDP tunnel!
-                                        match tunnel.send_packet(&nonce, &encrypted_data) {
-                                            Ok(()) => {
-                                                println!(
-                                                    "  🌐 Packet sent to VPN server successfully!"
-                                                );
-                                            }
-                                            Err(e) => {
-                                                println!(
-                                                    "  ❌ Failed to send to VPN server: {}",
-                                                    e
-                                                );
-                                            }
-                                        }
-
-                                        // Test decryption to verify it works (for debugging)
-                                        match crypto.decrypt_packet(&nonce, &encrypted_data) {
-                                            Ok(decrypted) => {
-                                                if decrypted == ip_packet {
-                                                    println!("  ✅ Decryption verified - round trip successful!");
-                                                } else {
-                                                    println!("  ❌ Decryption mismatch!");
-                                                }
-                                            }
-                                            Err(e) => println!("  ❌ Decryption failed: {}", e),
-                                        }
-                                    }
-                                    Err(e) => println!("  ❌ Encryption failed: {}", e),
-                                }
-                            }
                         }
+
+                        println!("Packet #{}: {} bytes", packet_count, packet_data.len());
+
+                        encrypt_and_send_packet(&crypto, &tunnel, &packet_data);
                         println!();
                     }
                     Err(e) => {
@@ -288,4 +223,80 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+fn encrypt_and_send_packet(
+    crypto: &Arc<TvpnCrypto>,
+    tunnel: &tunnel::UdpTunnel,
+    packet_data: &[u8],
+) {
+    // BPF already filtered for outbound IPv4, so parse directly
+    if let Some(ip_header) = packet::Ipv4Header::parse(&packet_data) {
+        // Extract the raw IP packet (this is what we'll tunnel!)
+        let ip_packet = packet_data;
+
+        println!(
+            "  🚀 TUNNEL THIS: {} -> {} ({})",
+            ip_header.src_ip_string(),
+            ip_header.dst_ip_string(),
+            ip_header.protocol_name()
+        );
+        println!(
+            "  📦 IP packet: {} bytes (ready for encryption)",
+            ip_packet.len()
+        );
+
+        // Show first few bytes of the IP packet
+        let ip_preview_len = std::cmp::min(16, ip_packet.len());
+        let ip_hex: String = ip_packet[..ip_preview_len]
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!("  🔒 IP data: {}", ip_hex);
+
+        // ENCRYPT THE PACKET!
+        match crypto.encrypt_packet(ip_packet) {
+            Ok((nonce, encrypted_data)) => {
+                println!("  ✅ Encrypted successfully!");
+                println!("     Nonce: {} bytes", nonce.len());
+                println!(
+                    "     Encrypted: {} bytes (includes auth tag)",
+                    encrypted_data.len()
+                );
+
+                // Show encrypted data preview
+                let enc_preview_len = std::cmp::min(16, encrypted_data.len());
+                let enc_hex: String = encrypted_data[..enc_preview_len]
+                    .iter()
+                    .map(|b| format!("{:02x}", b))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!("     Encrypted data: {}", enc_hex);
+
+                // SEND TO VPN SERVER via UDP tunnel!
+                match tunnel.send_packet(&nonce, &encrypted_data) {
+                    Ok(()) => {
+                        println!("  🌐 Packet sent to VPN server successfully!");
+                    }
+                    Err(e) => {
+                        println!("  ❌ Failed to send to VPN server: {}", e);
+                    }
+                }
+
+                // Test decryption to verify it works (for debugging)
+                match crypto.decrypt_packet(&nonce, &encrypted_data) {
+                    Ok(decrypted) => {
+                        if decrypted == ip_packet {
+                            println!("  ✅ Decryption verified - round trip successful!");
+                        } else {
+                            println!("  ❌ Decryption mismatch!");
+                        }
+                    }
+                    Err(e) => println!("  ❌ Decryption failed: {}", e),
+                }
+            }
+            Err(e) => println!("  ❌ Encryption failed: {}", e),
+        }
+    }
 }

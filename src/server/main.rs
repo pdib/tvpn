@@ -85,8 +85,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // DECRYPT THE TUNNELED PACKET!
                 match crypto.decrypt_tunneled_packet(&buffer[..bytes_received]) {
                     Ok(ip_packet) => {
-                        println!("  ✅ Decryption successful!");
-                        println!("  📄 Original IP packet: {} bytes", ip_packet.len());
+                        // println!("  ✅ Decryption successful!");
+                        // println!("  📄 Original IP packet: {} bytes", ip_packet.len());
 
                         // Show decrypted IP packet in hex
                         let ip_preview_len = std::cmp::min(120, ip_packet.len());
@@ -133,16 +133,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             // The src_ip variable contains the client's real IP from the packet header
                             if let Ok(client_ip) = src_ip.parse::<Ipv4Addr>() {
                                 forwarder.register_client(client_ip, sender);
-                                println!(
-                                    "  📝 Client registered for return traffic: {} → {}",
-                                    client_ip, sender
-                                );
                             }
 
                             // FORWARD THE PACKET TO ITS DESTINATION!
                             match forwarder.forward_packet(&ip_packet, sender, &interface_ip) {
                                 Ok(()) => {
-                                    println!("  🎉 Outbound packet forwarded successfully!");
+                                    // println!("  🎉 Outbound packet forwarded successfully!");
                                 }
                                 Err(e) => {
                                     println!("  ❌ Outbound forwarding failed: {}", e);

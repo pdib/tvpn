@@ -73,15 +73,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let crypto = Arc::new(TvpnCrypto::new("test-shared-secret-key-2024"));
         println!("✓ Encryption initialized with test PSK");
 
-        // Start return traffic handler in background
-        let return_crypto = Arc::clone(&crypto);
-        let return_handler = return_handler::ReturnTrafficHandler::new(8081, return_crypto)?;
-        let _return_thread = return_handler.start_background();
-        println!("✓ Return traffic handler started on port 8081");
-
         // Initialize UDP tunnel to VPN server
         let tunnel = tunnel::UdpTunnel::new(server_addr)?;
         println!("✓ UDP tunnel ready");
+        
+        // Start return traffic handler in background using the same tunnel socket
+        let return_crypto = Arc::clone(&crypto);
+        let return_tunnel = tunnel.try_clone()?;
+        let _return_thread = std::thread::spawn(move || {
+            if let Err(e) = handle_return_traffic(return_tunnel, return_crypto) {
+                eprintln!("❌ Return traffic handler error: {}", e);
+            }
+        });
+        println!("✓ Return traffic handler started");
 
         let intercept_packets = true;
         // Start capturing packets
@@ -89,7 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if intercept_packets {
             println!("\nStarting packet interception...");
-            let filter = format!("outbound && !loopback && (ip && ip.DstAddr == 8.8.8.8)");
+            let filter = format!("outbound && !loopback && (ip && (ip.DstAddr == 8.8.8.8 || ip.DstAddr == 34.117.59.81))");
             let priority: i16 = 0;
             let flags = WinDivertFlags::new();
 
@@ -222,6 +226,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("\n🎉 Packet capture test completed successfully!");
     }
 
+    Ok(())
+}
+
+/// Handle return traffic from VPN server
+fn handle_return_traffic(
+    tunnel: tunnel::UdpTunnel,
+    crypto: Arc<TvpnCrypto>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    println!("🔄 Return traffic handler started - listening for encrypted packets from server");
+    
+    let forwarder = forwarding::PacketForwarder::new()?;
+    let mut packet_count = 0;
+    
+    loop {
+        match tunnel.receive_packet() {
+            Ok(encrypted_packet) => {
+                packet_count += 1;
+                println!("🔙 Return packet #{}: {} bytes", packet_count, encrypted_packet.len());
+                
+                // Decrypt the return packet
+                match crypto.decrypt_tunneled_packet(&encrypted_packet) {
+                    Ok(ip_packet) => {
+                        println!("  ✅ Return packet decrypted: {} bytes", ip_packet.len());
+                        
+                        // Parse IPv4 header for routing info
+                        if ip_packet.len() >= 20 {
+                            let src_ip = format!(
+                                "{}.{}.{}.{}",
+                                ip_packet[12], ip_packet[13], ip_packet[14], ip_packet[15]
+                            );
+                            let dst_ip = format!(
+                                "{}.{}.{}.{}",
+                                ip_packet[16], ip_packet[17], ip_packet[18], ip_packet[19]
+                            );
+                            let protocol = match ip_packet[9] {
+                                1 => "ICMP",
+                                6 => "TCP",
+                                17 => "UDP",
+                                _ => "Other",
+                            };
+                            
+                            println!("  🌐 Return route: {} -> {} ({})", src_ip, dst_ip, protocol);
+                            
+                            // Inject the packet back into the local network stack
+                            match forwarder.forward_packet(&ip_packet) {
+                                Ok(()) => {
+                                    println!("  🎉 Return packet injected successfully!");
+                                }
+                                Err(e) => {
+                                    println!("  ❌ Return packet injection failed: {}", e);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        println!("  ❌ Return packet decryption failed: {}", e);
+                    }
+                }
+                
+                println!();
+            }
+            Err(e) => {
+                // Check if it's a timeout (normal) or a real error
+                if e.to_string().contains("timed out") || e.to_string().contains("timeout") {
+                    // Timeout is normal when no return traffic
+                    continue;
+                }
+                eprintln!("❌ Error receiving return packet: {}", e);
+                break;
+            }
+        }
+    }
+    
     Ok(())
 }
 

@@ -69,9 +69,8 @@ impl UdpTunnel {
         Ok(())
     }
 
-    /// Receive response from VPN server (optional - for future bidirectional communication)
-    #[allow(dead_code)]
-    pub fn receive_response(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    /// Receive return traffic from VPN server
+    pub fn receive_packet(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut buffer = [0u8; 2048]; // Max UDP payload
 
         let (bytes_received, sender) = self
@@ -86,6 +85,14 @@ impl UdpTunnel {
 
         println!("  📡 Received {} bytes from server", bytes_received);
         Ok(buffer[..bytes_received].to_vec())
+    }
+    
+    /// Clone the socket for use in another thread
+    pub fn try_clone(&self) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
+            socket: self.socket.try_clone()?,
+            server_addr: self.server_addr,
+        })
     }
 
     /// Get local address info

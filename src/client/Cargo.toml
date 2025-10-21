@@ -28,13 +28,14 @@ socket2.workspace = true    # Network sockets
 [target.'cfg(windows)'.dependencies]
 # Packet capture library - intercept network packets
 pcap = "1.0"        # Wrapper around Npcap/WinPcap
-windivert = "0.6"   # Windows packet capture and interception
+windivert = "0.6"   # Windows packet capture and interception (includes windivert-sys)
 
-# Windows API access - needed for network interface operations
+# Windows API access - needed for network interface operations and error handling
 windows = { version = "0.58", features = [
     "Win32_Foundation",                 # Basic Windows types
     "Win32_NetworkManagement_IpHelper", # Network interface info
 ] }
+winapi = { version = "0.3", features = ["errhandlingapi"] }  # Windows error codes
 
 # Examples for the client
 [[example]]

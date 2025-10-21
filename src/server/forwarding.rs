@@ -98,15 +98,12 @@ impl PacketForwarder {
     /// to the tunnel address 192.168.1.100:12345
     pub fn register_client(&self, client_ip: Ipv4Addr, tunnel_addr: SocketAddr) {
         let mut routes = self.client_routes.lock().unwrap();
-        routes.insert(client_ip, tunnel_addr);
-        println!(
-            "📝 Registered client route: {} → {}",
-            client_ip, tunnel_addr
-        );
-        println!(
-            "   Return traffic for {} will be sent to tunnel {}",
-            client_ip, tunnel_addr
-        );
+        if routes.insert(client_ip, tunnel_addr).is_none() {
+            println!(
+                "📝 Registered client route: {} → {}",
+                client_ip, tunnel_addr
+            );
+        }
     }
 
     /// Get shared reference to client routes for return traffic capture
@@ -139,10 +136,10 @@ impl PacketForwarder {
         // Parse the IP header to get connection info
         let packet_info = self.parse_ip_packet(ip_packet)?;
 
-        println!(
-            "🔄 Proxying connection {} -> {} ({}) via tunnel {}",
-            packet_info.src_ip, packet_info.dst_ip, packet_info.protocol_name, tunnel_addr
-        );
+        // println!(
+        //     "🔄 Proxying connection {} -> {} ({}) via tunnel {}",
+        //     packet_info.src_ip, packet_info.dst_ip, packet_info.protocol_name, tunnel_addr
+        // );
 
         match packet_info.protocol {
             6 => self.handle_tcp_packet(&packet_info, ip_packet, tunnel_addr, &interface_ip),
@@ -171,11 +168,6 @@ impl PacketForwarder {
             return Err("TCP packet too small".into());
         }
 
-        println!(
-            "🔗 Tunnel established: {} -> {}",
-            packet_info.src_ip, interface_ip
-        );
-
         let dest_port = u16::from_be_bytes([tcp_header[2], tcp_header[3]]);
         let dest_addr = SocketAddr::new(packet_info.dst_ip.into(), dest_port);
 
@@ -195,7 +187,7 @@ impl PacketForwarder {
             }
         }
 
-        println!("🔗 Establishing new TCP connection: {}", conn_key);
+        // println!("🔗 Establishing new TCP connection: {}", conn_key);
 
         self.inject_via_raw_socket(ip_packet, &packet_info, interface_ip)
         //self.create_tcp_proxy(packet_info, dest_addr, tunnel_addr, conn_key)
@@ -284,8 +276,6 @@ impl PacketForwarder {
         info: &PacketInfo,
         interface_ip: &Ipv4Addr,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        println!("  🐧 [Linux] Injecting packet via raw socket");
-
         // Check if we have enough privileges for raw socket operations (Linux only)
         #[cfg(unix)]
         {
@@ -330,7 +320,7 @@ impl PacketForwarder {
             let tcp_checksum = compute_tcp_checksum(
                 &ip_packet,
                 ip_packet.len() as u16,
-                interface_ip,
+                &info.src_ip, // interface_ip
                 &info.dst_ip,
             )?;
 
@@ -338,7 +328,7 @@ impl PacketForwarder {
             let mut ip_packet_copy = ip_packet.to_vec();
 
             // Replace the src ip in the IP header with our interface.
-            ip_packet_copy[12..16].copy_from_slice(&interface_ip.octets());
+            ip_packet_copy[12..16].copy_from_slice(&info.src_ip.octets());
 
             ip_packet_copy[36] = (tcp_checksum >> 8) as u8;
             ip_packet_copy[37] = (tcp_checksum & 0xFF) as u8;

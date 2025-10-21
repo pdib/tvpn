@@ -1126,6 +1126,7 @@ dependencies = [
  "tokio",
  "toml",
  "tvpn-common",
+ "winapi",
  "windivert",
  "windows 0.58.0",
 ]

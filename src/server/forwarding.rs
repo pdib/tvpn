@@ -4,41 +4,13 @@
 //! to maintain connection state and work correctly with Linux NAT
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-/// Connection information for active proxied connections
-#[derive(Debug, Clone)]
-struct ConnectionInfo {
-    client_ip: Ipv4Addr,
-    dest_addr: SocketAddr,
-    protocol: u8,
-    tunnel_addr: SocketAddr, // Where to send return data
-}
-
-/// Active TCP connection proxy
-struct TcpProxy {
-    connection: TcpStream,
-    info: ConnectionInfo,
-}
-
-/// Active UDP connection proxy  
-struct UdpProxy {
-    socket: UdpSocket,
-    info: ConnectionInfo,
-}
 
 /// Packet forwarder that proxies connections to maintain proper state
 pub struct PacketForwarder {
-    /// Whether we have root/admin privileges for socket binding
-    has_privileges: bool,
     /// Maps client IP addresses to their tunnel addresses for return traffic
     client_routes: Arc<Mutex<HashMap<Ipv4Addr, SocketAddr>>>,
-    /// Active TCP connections being proxied
-    tcp_connections: Arc<Mutex<HashMap<String, TcpProxy>>>,
-    /// Active UDP connections being proxied  
-    udp_connections: Arc<Mutex<HashMap<String, UdpProxy>>>,
 }
 
 impl PacketForwarder {
@@ -55,30 +27,19 @@ impl PacketForwarder {
         }
 
         Ok(Self {
-            has_privileges,
             client_routes: Arc::new(Mutex::new(HashMap::new())),
-            tcp_connections: Arc::new(Mutex::new(HashMap::new())),
-            udp_connections: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
     /// Check if we have the necessary privileges for packet injection
+    #[cfg(unix)]
     fn check_privileges() -> bool {
-        // On Linux, check if running as root
-        #[cfg(unix)]
-        {
-            unsafe { libc::getuid() == 0 }
-        }
+        unsafe { libc::getuid() == 0 }
+    }
 
-        // When compiling on Windows (for development), assume no privileges
-        #[cfg(windows)]
-        {
-            false
-        }
-
-        // Fallback for other systems
-        #[cfg(not(any(windows, unix)))]
-        false
+    #[cfg(not(unix))]
+    fn check_privileges() -> bool {
+        false // Server should only run on Unix
     }
 
     /// Register a client for return traffic routing
@@ -146,8 +107,8 @@ impl PacketForwarder {
             17 => self.handle_udp_packet(&packet_info, ip_packet, tunnel_addr),
             _ => {
                 println!(
-                    "⚠️  Unsupported protocol: {} ({})",
-                    packet_info.protocol_name, packet_info.protocol
+                    "⚠️  Unsupported protocol: {}",
+                    packet_info.protocol
                 );
                 Ok(())
             }
@@ -159,38 +120,10 @@ impl PacketForwarder {
         &self,
         packet_info: &PacketInfo,
         ip_packet: &[u8],
-        tunnel_addr: SocketAddr,
+        _tunnel_addr: SocketAddr,
         interface_ip: &Ipv4Addr,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Extract TCP header and payload
-        let tcp_header = &ip_packet[20..]; // Skip IP header
-        if tcp_header.len() < 20 {
-            return Err("TCP packet too small".into());
-        }
-
-        let dest_port = u16::from_be_bytes([tcp_header[2], tcp_header[3]]);
-        let dest_addr = SocketAddr::new(packet_info.dst_ip.into(), dest_port);
-
-        // Create connection key for tracking
-        let conn_key = format!(
-            "{}:{}->{}",
-            packet_info.src_ip, packet_info.src_port, dest_addr
-        );
-
-        // Check if we already have this connection
-        {
-            let connections = self.tcp_connections.lock().unwrap();
-            if connections.contains_key(&conn_key) {
-                println!("📡 Using existing TCP connection: {}", conn_key);
-                // TODO: Send data on existing connection
-                return Ok(());
-            }
-        }
-
-        // println!("🔗 Establishing new TCP connection: {}", conn_key);
-
-        self.inject_via_raw_socket(ip_packet, &packet_info, interface_ip)
-        //self.create_tcp_proxy(packet_info, dest_addr, tunnel_addr, conn_key)
+        self.inject_via_raw_socket(ip_packet, packet_info, interface_ip)
     }
 
     /// Handle UDP packet by creating/reusing a UDP socket
@@ -198,7 +131,7 @@ impl PacketForwarder {
         &self,
         packet_info: &PacketInfo,
         ip_packet: &[u8],
-        tunnel_addr: SocketAddr,
+        _tunnel_addr: SocketAddr,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Extract UDP header and payload
         let udp_header = &ip_packet[20..]; // Skip IP header
@@ -211,12 +144,12 @@ impl PacketForwarder {
         let payload = &udp_header[8..]; // Skip UDP header
 
         println!(
-            "� Forwarding UDP packet: {} bytes to {}",
+            "📤 Forwarding UDP packet: {} bytes to {}",
             payload.len(),
             dest_addr
         );
 
-        self.create_udp_proxy(packet_info, dest_addr, tunnel_addr, payload)
+        self.create_udp_proxy(dest_addr, payload)
     }
 
     /// Parse IP packet header to extract routing information
@@ -235,37 +168,10 @@ impl PacketForwarder {
         let src_ip = Ipv4Addr::new(ip_packet[12], ip_packet[13], ip_packet[14], ip_packet[15]);
         let dst_ip = Ipv4Addr::new(ip_packet[16], ip_packet[17], ip_packet[18], ip_packet[19]);
 
-        // Extract source port based on protocol
-        let src_port = if ip_packet.len() > 20 {
-            match protocol {
-                6 | 17 => {
-                    // TCP or UDP
-                    if ip_packet.len() >= 24 {
-                        u16::from_be_bytes([ip_packet[20], ip_packet[21]])
-                    } else {
-                        0
-                    }
-                }
-                _ => 0, // ICMP, etc. don't have ports
-            }
-        } else {
-            0
-        };
-
-        let protocol_name = match protocol {
-            1 => "ICMP",
-            6 => "TCP",
-            17 => "UDP",
-            _ => "Other",
-        };
-
         Ok(PacketInfo {
             src_ip,
             dst_ip,
-            src_port,
             protocol,
-            protocol_name,
-            packet_size: ip_packet.len(),
         })
     }
 
@@ -370,8 +276,8 @@ impl PacketForwarder {
         }
 
         println!(
-            "     Route: {} -> {} ({})",
-            info.src_ip, info.dst_ip, info.protocol_name
+            "     Route: {} -> {}",
+            info.src_ip, info.dst_ip
         );
 
         Ok(())
@@ -380,9 +286,7 @@ impl PacketForwarder {
     /// Create a UDP proxy socket bound to the client IP
     fn create_udp_proxy(
         &self,
-        packet_info: &PacketInfo,
         dest_addr: SocketAddr,
-        tunnel_addr: SocketAddr,
         payload: &[u8],
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Create UDP socket
@@ -403,12 +307,10 @@ impl PacketForwarder {
 struct PacketInfo {
     src_ip: Ipv4Addr,
     dst_ip: Ipv4Addr,
-    src_port: u16,
     protocol: u8,
-    protocol_name: &'static str,
-    packet_size: usize,
 }
 
+#[cfg(unix)]
 fn compute_tcp_checksum(
     ip_packet: &[u8],
     ip_packet_len: u16,
@@ -439,9 +341,9 @@ fn compute_tcp_checksum(
             continue;
         }
 
-        let mut word = ((tcp_packet[i * 2] as u32) << 8);
+        let mut word = (tcp_packet[i * 2] as u32) << 8;
         if i * 2 + 1 < tcp_packet.len() {
-            word += (tcp_packet[i * 2 + 1] as u32);
+            word += tcp_packet[i * 2 + 1] as u32;
         }
 
         sum += word;

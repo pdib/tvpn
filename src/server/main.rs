@@ -3,7 +3,6 @@
 //! Receives encrypted packets from client and decrypts them
 
 use std::net::{Ipv4Addr, UdpSocket};
-use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
@@ -102,21 +101,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let src_ip = format!(
                                 "{}.{}.{}.{}",
                                 ip_packet[12], ip_packet[13], ip_packet[14], ip_packet[15]
-                            );
-                            let dst_ip = format!(
-                                "{}.{}.{}.{}",
-                                ip_packet[16], ip_packet[17], ip_packet[18], ip_packet[19]
-                            );
-                            let protocol = match ip_packet[9] {
-                                1 => "ICMP",
-                                6 => "TCP",
-                                17 => "UDP",
-                                _ => "Other",
-                            };
-
-                            println!(
-                                "  🌐 Outbound route: {} -> {} ({})",
-                                src_ip, dst_ip, protocol
                             );
 
                             // Register client for return traffic (use source IP as client identifier)

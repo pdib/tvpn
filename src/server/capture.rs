@@ -205,23 +205,9 @@ impl ReturnTrafficCapture {
                         continue; // Too short for IPv4 header
                     }
 
-                    // Extract source and destination IPs for debugging
-                    let src_ip =
-                        Ipv4Addr::new(ip_packet[12], ip_packet[13], ip_packet[14], ip_packet[15]);
+                    // Extract destination IP for routing
                     let dst_ip =
                         Ipv4Addr::new(ip_packet[16], ip_packet[17], ip_packet[18], ip_packet[19]);
-                    let protocol = ip_packet[9];
-                    let protocol_name = match protocol {
-                        1 => "ICMP",
-                        6 => "TCP",
-                        17 => "UDP",
-                        _ => "Other",
-                    };
-
-                    // println!(
-                    //     "🔍 Captured packet: {} → {} ({})",
-                    //     src_ip, dst_ip, protocol_name
-                    // );
 
                     // Check if this packet is destined for one of our clients
                     //

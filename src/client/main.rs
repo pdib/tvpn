@@ -2,7 +2,6 @@
 //!
 //! This will capture packets and send them through encrypted UDP tunnel
 
-use pcap::Capture;
 use windivert::layer::NetworkLayer;
 use std::sync::Arc;
 use tvpn_common::crypto::TvpnCrypto;
@@ -15,8 +14,18 @@ use crate::interface::get_device_ip4_address;
 mod forwarding;
 mod interface;
 mod packet;
-mod return_handler;
 mod tunnel;
+
+/// Check if running with administrative privileges on Windows
+fn is_elevated() -> bool {
+    // Try to create a WinDivert handle - this requires admin privileges
+    use windivert::prelude::*;
+    
+    match WinDivert::network("false", 0, WinDivertFlags::new()) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     print!("TVPN Client - Packet Capture");
@@ -38,6 +47,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("TVPN Client - Packet Capture");
     println!("{}", tvpn_version_banner!());
     println!("=============================");
+
+    // Check for administrative privileges (required for WinDivert)
+    if !is_elevated() {
+        eprintln!("\n❌ ERROR: Administrative privileges required!");
+        eprintln!("Please run this program as Administrator.");
+        eprintln!("Right-click the executable and select 'Run as administrator'\n");
+        return Err("Administrative privileges required".into());
+    }
+    println!("✅ Running with administrative privileges");
 
     // Get server address from command line or use default
     let server_addr = if args.len() > 1 && args[1].starts_with("--server=") {
@@ -78,145 +96,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tunnel = tunnel::UdpTunnel::new(server_addr)?;
         println!("✓ UDP tunnel ready");
 
-        let intercept_packets = true;
         // Start capturing packets
         let mut packet_count = 0;
 
-        if intercept_packets {
-            println!("\nStarting packet interception...");
-            let filter = format!("outbound && !loopback && (ip && (ip.DstAddr == 8.8.8.8 || ip.DstAddr == 34.117.59.81))");
-            let priority: i16 = 0;
-            let flags = WinDivertFlags::new();
+        println!("\nStarting packet interception...");
+        let filter = format!("outbound && !loopback && (ip && (ip.DstAddr == 8.8.8.8 || ip.DstAddr == 34.117.59.81))");
+        let priority: i16 = 0;
+        let flags = WinDivertFlags::new();
 
-            match WinDivert::network(filter, priority, flags) {
-                Ok(wdv) => {
-                    const PACKET_MAX_SIZE: usize = 65535;
-                    let mut buffer = [0u8; PACKET_MAX_SIZE];
-                    // Start return traffic handler in background using the same tunnel socket
-                    let _wdv = Arc::new(wdv);
-                    let return_wdv = Arc::clone(&_wdv);
-                    let return_crypto = Arc::clone(&crypto);
-                    let return_tunnel = tunnel.try_clone()?;
-                    let _return_thread = std::thread::spawn(move || {
-                        if let Err(e) = handle_return_traffic(return_tunnel, return_crypto, return_wdv) {
-                            eprintln!("❌ Return traffic handler error: {}", e);
+        match WinDivert::network(filter, priority, flags) {
+            Ok(wdv) => {
+                const PACKET_MAX_SIZE: usize = 65535;
+                let mut buffer = [0u8; PACKET_MAX_SIZE];
+                // Start return traffic handler in background using the same tunnel socket
+                let _wdv = Arc::new(wdv);
+                let return_wdv = Arc::clone(&_wdv);
+                let return_crypto = Arc::clone(&crypto);
+                let return_tunnel = tunnel.try_clone()?;
+                let _return_thread = std::thread::spawn(move || {
+                    if let Err(e) = handle_return_traffic(return_tunnel, return_crypto, return_wdv) {
+                        eprintln!("❌ Return traffic handler error: {}", e);
+                    }
+                });
+                println!("✓ Return traffic handler started");
+
+                loop {
+                    match _wdv.recv(Some(&mut buffer)) {
+                        Ok(packet) => {
+                            packet_count += 1;
+                            // WinDivert captures the packet without its Ethernet header
+                            let packet_data = &packet.data;
+                            println!("Packet #{}: {} bytes", packet_count, packet_data.len());
+
+                            // Encrypt and send packet to vpn
+                            encrypt_and_send_packet(&crypto, &tunnel, packet_data);
                         }
-                    });
-                    println!("✓ Return traffic handler started");
-
-                    loop {
-                        match _wdv.recv(Some(&mut buffer)) {
-                            Ok(packet) => {
-                                packet_count += 1;
-                                // WinDivert captures the packet without its Ethernet header
-                                let packet_data = &packet.data;
-                                println!("Packet #{}: {} bytes", packet_count, packet_data.len());
-
-                                // Encrypt and send packet to vpn
-                                encrypt_and_send_packet(&crypto, &tunnel, packet_data);
-                            }
-                            Err(e) => {
-                                eprintln!("✗ Failed to receive packet: {}", e);
-                            }
+                        Err(e) => {
+                            eprintln!("✗ Failed to receive packet: {}", e);
                         }
                     }
-                }
-                Err(e) => {
-                    eprintln!("✗ Failed to open WinDivert network handle: {}", e);
                 }
             }
-        } else {
-            println!("\nStarting packet capture...");
-
-            // Apply BPF filter for outbound IPv4 traffic only
-            let filter = format!(
-                "src host {} and ip and not (dst net 192.168.1.0/24) and (dst host 8.8.8.8)",
-                local_ip4_address
-            );
-
-            // Open the device for capture with BPF filter
-            let mut cap = Capture::from_device(target_device.clone())?
-                .promisc(true) // Promiscuous mode (capture all packets)
-                .snaplen(1500) // Capture full packets (up to 1500 bytes)
-                .timeout(1000) // 1 second timeout
-                .open()?;
-
-            cap.filter(&filter, true)?;
-
-            println!("✓ Capture session opened successfully!");
-            println!("✓ BPF filter applied: {}", filter);
-
-            loop {
-                match cap.next_packet() {
-                    Ok(packet) => {
-                        packet_count += 1;
-                        let packet_data = &packet.data;
-
-                        // pcap captures the Ethernet frame with its Ethernet header.
-                        // We can use the first 14 bytes to read MAC addresses and EtherType.
-                        if packet_data.len() >= 14 {
-                            // Show first few bytes in hex for debugging
-                            let preview_len = std::cmp::min(64, packet_data.len());
-                            let hex_preview: String = packet_data[..preview_len]
-                                .iter()
-                                .map(|b| format!("{:02x}", b))
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            println!("  Data preview: {}", hex_preview);
-
-                            // Basic Ethernet frame parsing (just to see if it works)
-                            let dst_mac = &packet_data[0..6];
-                            let src_mac = &packet_data[6..12];
-                            let ethertype = u16::from_be_bytes([packet_data[12], packet_data[13]]);
-
-                            println!(
-                                "  Src MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                                src_mac[0],
-                                src_mac[1],
-                                src_mac[2],
-                                src_mac[3],
-                                src_mac[4],
-                                src_mac[5]
-                            );
-                            println!(
-                                "  Dst MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                                dst_mac[0],
-                                dst_mac[1],
-                                dst_mac[2],
-                                dst_mac[3],
-                                dst_mac[4],
-                                dst_mac[5]
-                            );
-                            println!(
-                                "  EtherType: 0x{:04x} ({})",
-                                ethertype,
-                                match ethertype {
-                                    0x0800 => "IPv4",
-                                    0x86dd => "IPv6",
-                                    0x0806 => "ARP",
-                                    _ => "Other",
-                                }
-                            );
-                        }
-
-                        println!("Packet #{}: {} bytes", packet_count, packet_data.len());
-
-                        encrypt_and_send_packet(&crypto, &tunnel, &packet_data);
-                        println!();
-                    }
-                    Err(e) => {
-                        // Timeout is normal, just continue
-                        if e.to_string().contains("timeout") {
-                            continue;
-                        }
-                        println!("Error capturing packet: {}", e);
-                        break;
-                    }
-                }
+            Err(e) => {
+                eprintln!("✗ Failed to open WinDivert network handle: {}", e);
             }
         }
-
-        println!("\n🎉 Packet capture test completed successfully!");
     }
 
     Ok(())

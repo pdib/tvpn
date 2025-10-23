@@ -2,13 +2,18 @@
 //!
 //! Injects return traffic packets back into the local network stack
 
+use std::sync::Arc;
+
+use windivert::{layer::NetworkLayer, WinDivert};
+use windivert_sys::*;
+
 pub struct PacketForwarder {
     has_privileges: bool,
 }
 
 impl PacketForwarder {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let has_privileges = Self::check_privileges();
+        let has_privileges = true; //Self::check_privileges();
 
         if has_privileges {
             println!("✅ Administrative privileges detected");
@@ -29,7 +34,7 @@ impl PacketForwarder {
             // Try to create a WinDivert handle - this requires admin
             use windivert::prelude::*;
             use windivert::WinDivert;
-            
+
             match WinDivert::network("false", 0, WinDivertFlags::new()) {
                 Ok(_) => true,
                 Err(_) => false,
@@ -49,7 +54,11 @@ impl PacketForwarder {
     }
 
     /// Forward/inject a packet back into the network stack
-    pub fn forward_packet(&self, ip_packet: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn forward_packet(
+        &self,
+        ip_packet: &[u8],
+        wdv: &Arc<WinDivert<NetworkLayer>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         if ip_packet.len() < 20 {
             return Err("IP packet too short".into());
         }
@@ -58,7 +67,7 @@ impl PacketForwarder {
         let info = self.parse_packet_info(ip_packet)?;
 
         if self.has_privileges {
-            self.inject_packet(ip_packet, &info)
+            self.inject_packet(ip_packet, &info, wdv)
         } else {
             // Simulate injection for testing
             println!(
@@ -117,58 +126,43 @@ impl PacketForwarder {
         &self,
         ip_packet: &[u8],
         info: &PacketInfo,
+        wdv: &Arc<WinDivert<NetworkLayer>>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(windows)]
         {
             if self.has_privileges {
-                // Use WinDivert for packet injection on Windows
-                // We need to create a temporary handle for injection
-                use windivert::prelude::*;
-                use windivert::WinDivert;
-                
-                // Create a WinDivert handle specifically for injection
-                // Filter: match nothing (we're only injecting, not capturing)
-                let filter = "false";
-                let priority: i16 = 0;
-                let flags = WinDivertFlags::new();
-                
-                match WinDivert::network(filter, priority, flags) {
-                    Ok(wdv) => {
-                        // Create a buffer for WinDivert
-                        const PACKET_MAX_SIZE: usize = 65535;
-                        let mut buffer = [0u8; PACKET_MAX_SIZE];
-                        
-                        // Copy IP packet to buffer
-                        if ip_packet.len() > PACKET_MAX_SIZE {
-                            return Err("Packet too large".into());
+                unsafe {
+                    // Create packet address structure for INBOUND injection
+                    use windivert::{address::WinDivertAddress, packet::WinDivertPacket};
+                    let mut addr = WinDivertAddress::<NetworkLayer>::new();
+                    // Try OUTBOUND instead of INBOUND - might work better for loopback
+                    addr.set_outbound(true); // OUTBOUND - treat as if locally generated
+                    addr.set_impostor(true); // We're injecting (not from real network)
+                    
+                    // CRITICAL: Mark checksums as invalid so WinDivert recalculates them
+                    addr.set_ip_checksum(false);
+                    addr.set_tcp_checksum(false);
+                    addr.set_udp_checksum(false);
+
+                    // Create packet and inject
+                    let result = wdv.send(&WinDivertPacket::<NetworkLayer> {
+                        address: addr,
+                        data: ip_packet.to_vec().into(),
+                    });
+
+                    match result {
+                        Ok(bytes_sent) => {
+                            println!(
+                                "  🚀 INJECTED: {} -> {} ({}) - {} bytes",
+                                info.src_ip, info.dst_ip, info.protocol, bytes_sent
+                            );
+                            Ok(())
                         }
-                        buffer[..ip_packet.len()].copy_from_slice(ip_packet);
-                        
-                        // Note: The windivert crate's API for injecting packets is complex
-                        // The send() method requires a WinDivertPacket that comes from recv()
-                        // For pure injection without capture, we need a workaround
-                        
-                        // WORKAROUND: Create a temporary capture handle with our packet's filter
-                        // to get a packet structure, then modify and reinject it
-                        
-                        // For now, we'll log that injection is ready but needs implementation
-                        println!(
-                            "  🚀 READY FOR INJECTION: {} -> {} ({}) - {} bytes",
-                            info.src_ip, info.dst_ip, info.protocol, ip_packet.len()
-                        );
-                        println!("  ⚠️  WinDivert pure injection needs lower-level API");
-                        println!("  � Consider using TUN/TAP interface or Npcap for injection");
-                        
-                        Ok(())
-                    }
-                    Err(e) => {
-                        println!("  ❌ Failed to create WinDivert handle: {}", e);
-                        println!("  🔧 Falling back to simulation");
-                        println!(
-                            "  � SIMULATED: {} -> {} ({})",
-                            info.src_ip, info.dst_ip, info.protocol
-                        );
-                        Ok(())
+                        Err(e) => {
+                            use winapi::um::errhandlingapi::GetLastError;
+                            let error_code = GetLastError();
+                            Err(format!("WinDivert send failed: {} (error {})", e, error_code).into())
+                        }
                     }
                 }
             } else {
@@ -184,7 +178,7 @@ impl PacketForwarder {
         {
             // On Unix/Linux, use raw socket injection
             use std::net::Ipv4Addr;
-            
+
             if !self.has_privileges {
                 println!(
                     "  🔧 SIMULATED injection: {} -> {} ({})",
@@ -192,20 +186,20 @@ impl PacketForwarder {
                 );
                 return Ok(());
             }
-            
+
             // Parse destination IP
-            let dst_ip: Ipv4Addr = info.dst_ip.parse()
+            let dst_ip: Ipv4Addr = info
+                .dst_ip
+                .parse()
                 .map_err(|e| format!("Invalid destination IP: {}", e))?;
-            
+
             // Create raw socket
-            let sockfd = unsafe { 
-                libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW) 
-            };
-            
+            let sockfd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW) };
+
             if sockfd < 0 {
                 return Err("Failed to create raw socket (need root?)".into());
             }
-            
+
             // Set IP_HDRINCL to include IP header
             let opt_val: libc::c_int = 1;
             let result = unsafe {
@@ -217,17 +211,19 @@ impl PacketForwarder {
                     std::mem::size_of::<libc::c_int>() as libc::socklen_t,
                 )
             };
-            
+
             if result < 0 {
-                unsafe { libc::close(sockfd); }
+                unsafe {
+                    libc::close(sockfd);
+                }
                 return Err("Failed to set IP_HDRINCL".into());
             }
-            
+
             // Create destination sockaddr
             let mut dest_addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
             dest_addr.sin_family = libc::AF_INET as libc::sa_family_t;
             dest_addr.sin_addr.s_addr = u32::from(dst_ip).to_be();
-            
+
             // Send the packet
             let bytes_sent = unsafe {
                 libc::sendto(
@@ -239,19 +235,21 @@ impl PacketForwarder {
                     std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
                 )
             };
-            
+
             // Close socket
-            unsafe { libc::close(sockfd); }
-            
+            unsafe {
+                libc::close(sockfd);
+            }
+
             if bytes_sent < 0 {
                 return Err("Failed to send packet via raw socket".into());
             }
-            
+
             println!(
                 "  🚀 INJECTED (raw socket): {} -> {} ({}) - {} bytes",
                 info.src_ip, info.dst_ip, info.protocol, bytes_sent
             );
-            
+
             Ok(())
         }
 

@@ -1128,6 +1128,7 @@ dependencies = [
  "tvpn-common",
  "winapi",
  "windivert",
+ "windivert-sys",
  "windows 0.58.0",
 ]
 

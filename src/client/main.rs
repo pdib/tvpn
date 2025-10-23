@@ -3,6 +3,7 @@
 //! This will capture packets and send them through encrypted UDP tunnel
 
 use pcap::Capture;
+use windivert::layer::NetworkLayer;
 use std::sync::Arc;
 use tvpn_common::crypto::TvpnCrypto;
 use tvpn_common::tvpn_version_banner;
@@ -76,16 +77,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Initialize UDP tunnel to VPN server
         let tunnel = tunnel::UdpTunnel::new(server_addr)?;
         println!("✓ UDP tunnel ready");
-        
-        // Start return traffic handler in background using the same tunnel socket
-        let return_crypto = Arc::clone(&crypto);
-        let return_tunnel = tunnel.try_clone()?;
-        let _return_thread = std::thread::spawn(move || {
-            if let Err(e) = handle_return_traffic(return_tunnel, return_crypto) {
-                eprintln!("❌ Return traffic handler error: {}", e);
-            }
-        });
-        println!("✓ Return traffic handler started");
 
         let intercept_packets = true;
         // Start capturing packets
@@ -101,8 +92,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(wdv) => {
                     const PACKET_MAX_SIZE: usize = 65535;
                     let mut buffer = [0u8; PACKET_MAX_SIZE];
+                    // Start return traffic handler in background using the same tunnel socket
+                    let _wdv = Arc::new(wdv);
+                    let return_wdv = Arc::clone(&_wdv);
+                    let return_crypto = Arc::clone(&crypto);
+                    let return_tunnel = tunnel.try_clone()?;
+                    let _return_thread = std::thread::spawn(move || {
+                        if let Err(e) = handle_return_traffic(return_tunnel, return_crypto, return_wdv) {
+                            eprintln!("❌ Return traffic handler error: {}", e);
+                        }
+                    });
+                    println!("✓ Return traffic handler started");
+
                     loop {
-                        match wdv.recv(Some(&mut buffer)) {
+                        match _wdv.recv(Some(&mut buffer)) {
                             Ok(packet) => {
                                 packet_count += 1;
                                 // WinDivert captures the packet without its Ethernet header
@@ -111,16 +114,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                                 // Encrypt and send packet to vpn
                                 encrypt_and_send_packet(&crypto, &tunnel, packet_data);
-
-                                // // Reinject it as-is
-                                // match wdv.send(&packet) {
-                                //     Ok(_) => {
-                                //         println!("✓ Re-injected packet");
-                                //     }
-                                //     Err(e) => {
-                                //         eprintln!("✗ Failed to reinject packet: {}", e);
-                                //     }
-                                // }
                             }
                             Err(e) => {
                                 eprintln!("✗ Failed to receive packet: {}", e);
@@ -233,23 +226,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn handle_return_traffic(
     tunnel: tunnel::UdpTunnel,
     crypto: Arc<TvpnCrypto>,
+    wdv: Arc<WinDivert<NetworkLayer>>
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("🔄 Return traffic handler started - listening for encrypted packets from server");
-    
+
     let forwarder = forwarding::PacketForwarder::new()?;
     let mut packet_count = 0;
-    
+
     loop {
         match tunnel.receive_packet() {
             Ok(encrypted_packet) => {
                 packet_count += 1;
-                println!("🔙 Return packet #{}: {} bytes", packet_count, encrypted_packet.len());
-                
+                println!(
+                    "🔙 Return packet #{}: {} bytes",
+                    packet_count,
+                    encrypted_packet.len()
+                );
+
                 // Decrypt the return packet
                 match crypto.decrypt_tunneled_packet(&encrypted_packet) {
                     Ok(ip_packet) => {
                         println!("  ✅ Return packet decrypted: {} bytes", ip_packet.len());
-                        
+
                         // Parse IPv4 header for routing info
                         if ip_packet.len() >= 20 {
                             let src_ip = format!(
@@ -266,11 +264,11 @@ fn handle_return_traffic(
                                 17 => "UDP",
                                 _ => "Other",
                             };
-                            
+
                             println!("  🌐 Return route: {} -> {} ({})", src_ip, dst_ip, protocol);
-                            
+
                             // Inject the packet back into the local network stack
-                            match forwarder.forward_packet(&ip_packet) {
+                            match forwarder.forward_packet(&ip_packet, &wdv) {
                                 Ok(()) => {
                                     println!("  🎉 Return packet injected successfully!");
                                 }
@@ -284,12 +282,12 @@ fn handle_return_traffic(
                         println!("  ❌ Return packet decryption failed: {}", e);
                     }
                 }
-                
+
                 println!();
             }
             Err(e) => {
                 // Check if it's a timeout (normal) or a real error
-                if e.to_string().contains("timed out") || e.to_string().contains("timeout") {
+                if e.to_string().contains("timed out") || e.to_string().contains("os error 10060") {
                     // Timeout is normal when no return traffic
                     continue;
                 }
@@ -298,7 +296,7 @@ fn handle_return_traffic(
             }
         }
     }
-    
+
     Ok(())
 }
 

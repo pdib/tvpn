@@ -82,15 +82,7 @@ impl ReturnTrafficHandler {
                                     src_ip, dst_ip, protocol
                                 );
 
-                                // Inject the packet back into the local network stack
-                                match self.forwarder.forward_packet(&ip_packet) {
-                                    Ok(()) => {
-                                        println!("  🎉 Return packet injected successfully!");
-                                    }
-                                    Err(e) => {
-                                        println!("  ❌ Return packet injection failed: {}", e);
-                                    }
-                                }
+
                             }
                         }
                         Err(e) => {

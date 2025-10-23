@@ -71,7 +71,7 @@ impl UdpTunnel {
 
     /// Receive return traffic from VPN server
     pub fn receive_packet(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        let mut buffer = [0u8; 2048]; // Max UDP payload
+        let mut buffer = [0u8; 4096]; // Max UDP payload
 
         let (bytes_received, sender) = self
             .socket

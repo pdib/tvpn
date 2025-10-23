@@ -1,832 +1,221 @@
-# TVPN Protocol Specification v1.0
+# TVPN Protocol Specification
+
+Simple UDP tunneling protocol for TVPN.
 
 ## Overview
 
-TVPN uses a custom UDP-based protocol for tunneling IP packets between a Windows client and Linux server. The protocol is designed for simplicity and learning, focusing on the core concepts of VPN tunneling.
+TVPN uses a simple encrypted UDP tunnel to transport IP packets between Windows client and Linux server.
 
-## Transport Layer
+**Transport:** UDP  
+**Default Port:** 8080  
+**Encryption:** AES-256-GCM  
+**Authentication:** Pre-shared key (hardcoded)
 
-- **Protocol**: UDP
-- **Default Port**: 51820
-- **MTU Considerations**: Maximum packet size 1400 bytes (leaving room for UDP/IP headers)
+## Packet Format
 
-### MTU (Maximum Transmission Unit) Explained
-
-**MTU** is the largest packet size that can be transmitted over a network link without fragmentation.
-
-#### Why MTU Matters for VPNs:
+### UDP Payload Structure
 
 ```
-Original Packet Journey (without VPN):
-┌─────────────────┐    ┌──────────────┐    ┌─────────────────┐
-│   Application   │    │  IP Packet   │    │   Network       │
-│     Data        │ →  │ (1500 bytes  │ →  │  (MTU = 1500)   │
-│                 │    │   max)       │    │                 │
-└─────────────────┘    └──────────────┘    └─────────────────┘
-
-VPN Packet Journey (what we're doing):
-┌─────────────────┐    ┌──────────────┐    ┌─────────────────┐    ┌──────────────┐
-│   Application   │    │  IP Packet   │    │  TVPN Packet    │    │   Network    │
-│     Data        │ →  │ (1500 bytes) │ →  │ (IP + headers   │ →  │ (MTU = 1500) │
-│                 │    │              │    │  + encryption)  │    │              │
-└─────────────────┘    └──────────────┘    └─────────────────┘    └──────────────┘
+┌─────────────┬────────────────────────────────────┐
+│   Nonce     │     Encrypted IP Packet + Tag      │
+│ (12 bytes)  │          (variable length)         │
+└─────────────┴────────────────────────────────────┘
 ```
 
-#### The Problem:
-- **Standard Ethernet MTU**: 1500 bytes
-- **Our packet overhead**: 
-  - IP header: 20 bytes
-  - UDP header: 8 bytes  
-  - TVPN header: 20 bytes
-  - AES-GCM overhead: ~16 bytes (authentication tag)
-  - **Total overhead**: ~64 bytes
+**Total size:** 12 + len(IP packet) + 16 bytes  
+*16 bytes = AES-GCM authentication tag*
 
-- **Risk**: If we capture a 1500-byte IP packet and add our 64 bytes of overhead, we get 1564 bytes
-- **Problem**: This exceeds the 1500-byte MTU, causing **fragmentation**
+### Nonce (12 bytes)
 
-#### Why Fragmentation is Bad:
-- **Performance**: Fragments sent separately, reassembled at destination
-- **Reliability**: If any fragment is lost, entire packet is lost
-- **Complexity**: Some networks/firewalls drop fragments
+- Random value generated for each packet
+- Required for AES-GCM encryption/decryption
+- Must be unique per packet (replay protection)
+- Transmitted in plaintext (not secret)
 
-#### Our Solution:
-- **Limit TVPN packets to 1400 bytes maximum**
-- **Breakdown**:
-  - Network MTU: 1500 bytes
-  - IP header: -20 bytes  
-  - UDP header: -8 bytes
-  - Safety margin: -72 bytes
-  - **Usable space**: 1400 bytes
+### Encrypted Payload
 
-#### Packet Size Calculation:
-```
-Available space for TVPN: 1400 bytes
-├─ TVPN header: 20 bytes
-├─ AES-GCM tag: 16 bytes  
-└─ Original IP packet: 1364 bytes max
-```
+- **Content:** Original IP packet from WinDivert
+- **Encryption:** AES-256-GCM
+- **Auth tag:** 16 bytes appended by AES-GCM
+- **No additional headers:** Just the encrypted IP packet
 
-This ensures our VPN packets never cause fragmentation!
+## Encryption Details
 
-## VPN Tunneling Concept
+### Algorithm: AES-256-GCM
 
-### What is "Tunneling"?
+**Properties:**
+- **Key size:** 256 bits (32 bytes)
+- **Nonce size:** 96 bits (12 bytes)
+- **Tag size:** 128 bits (16 bytes)
+- **Authenticated:** Yes (AEAD cipher)
 
-**Tunneling** is like putting one envelope inside another envelope:
+**Rust Implementation:**
+```rust
+use aes_gcm::{Aes256Gcm, Key, Nonce, KeyInit};
+use aes_gcm::aead::Aead;
 
-```
-Regular Internet Communication:
-┌─────────────────┐    ┌──────────────┐    ┌─────────────────┐
-│   Your Data     │ →  │  IP Packet   │ →  │   Internet      │
-│ "Hello Server"  │    │ src: you     │    │                 │
-│                 │    │ dst: server  │    │                 │
-└─────────────────┘    └──────────────┘    └─────────────────┘
+// Initialize cipher (same on client and server)
+let key = Key::<Aes256Gcm>::from_slice(preshared_key_bytes);
+let cipher = Aes256Gcm::new(key);
 
-VPN Tunneling:
-┌─────────────────┐    ┌──────────────┐    ┌─────────────────┐    ┌──────────────┐
-│   Your Data     │ →  │  IP Packet   │ →  │  TVPN Packet    │ →  │   Internet   │
-│ "Hello Server"  │    │ src: you     │    │ src: you        │    │              │
-│                 │    │ dst: server  │    │ dst: VPN server │    │              │
-└─────────────────┘    └──────────────┘    └─────────────────┘    └──────────────┘
-                                          │  ┌──────────────┐  │
-                                          │  │ Encrypted:   │  │
-                                          │  │ Original IP  │  │
-                                          │  │ Packet       │  │
-                                          │  └──────────────┘  │
-                                          └────────────────────┘
+// Encrypt (client side)
+let nonce = generate_random_nonce(); // 12 random bytes
+let ciphertext = cipher.encrypt(&nonce, ip_packet.as_ref())?;
+
+// Decrypt (server side)
+let plaintext = cipher.decrypt(&nonce, ciphertext.as_ref())?;
 ```
 
-### How VPN Tunneling Works
+### Key Management
 
-#### Step 1: Packet Capture
-```
-Your Computer                    VPN Client
-┌─────────────────┐            ┌─────────────────┐
-│   Web Browser   │ ──────────→│ Packet Capture  │
-│ "Get google.com"│            │ Intercepts IP   │
-│                 │            │ packet before   │
-│                 │            │ it leaves        │
-└─────────────────┘            └─────────────────┘
-```
+**Current implementation:**
+- Pre-shared key hardcoded in source code
+- Same key used by client and server
+- Key defined in `src/common/crypto.rs`
 
-#### Step 2: Encryption & Encapsulation
-```
-Original IP Packet:             TVPN Packet:
-┌─────────────────────┐         ┌─────────────────────┐
-│ IP Header           │         │ New IP Header       │
-│ src: 192.168.1.100  │         │ src: 192.168.1.100  │
-│ dst: 172.217.14.110 │   →     │ dst: VPN_SERVER_IP  │
-├─────────────────────┤         ├─────────────────────┤
-│ TCP Header          │         │ UDP Header          │
-├─────────────────────┤         ├─────────────────────┤
-│ HTTP Request        │         │ TVPN Header         │
-│ "GET / HTTP/1.1"    │         ├─────────────────────┤
-│                     │         │ Encrypted:          │
-└─────────────────────┘         │ ┌─────────────────┐ │
-                                │ │ Original IP     │ │
-                                │ │ Packet (entire  │ │
-                                │ │ thing above)    │ │
-                                │ └─────────────────┘ │
-                                └─────────────────────┘
-```
+**Security limitations:**
+- No key exchange protocol
+- No perfect forward secrecy
+- Key compromise affects all past/future traffic
 
-#### Step 3: Server Processing
-```
-VPN Server                      Internet
-┌─────────────────┐            ┌─────────────────┐
-│ Receive TVPN    │            │                 │
-│ packet          │            │                 │
-├─────────────────┤            │                 │
-│ Decrypt payload │            │                 │
-├─────────────────┤            │                 │
-│ Extract original│ ──────────→│ Forward to      │
-│ IP packet       │            │ 172.217.14.110  │
-├─────────────────┤            │ (Google)        │
-│ Forward to      │            │                 │
-│ internet        │            │                 │
-└─────────────────┘            └─────────────────┘
-```
+## Packet Flow
 
-### How TVPN Differs from Production VPNs
+### Client to Server (Outbound)
 
-#### Production VPNs (OpenVPN, WireGuard, etc.)
+1. **Capture:** WinDivert intercepts IP packet
+2. **Encrypt:** AES-256-GCM with random nonce
+3. **Package:** Concatenate nonce + ciphertext
+4. **Send:** UDP packet to server:8080
+5. **Server receives:** UDP payload on port 8080
+6. **Decrypt:** Extract nonce, decrypt ciphertext
+7. **Inject:** Raw socket injection to real network
 
-**System-Level Integration:**
-```
-┌─────────────────────────────────────────────────────┐
-│                Your Computer                        │
-│  ┌───────────┐    ┌─────────────┐   ┌─────────────┐ │
-│  │    App    │    │    App      │   │    App      │ │
-│  └─────┬─────┘    └──────┬──────┘   └──────┬──────┘ │
-│        │                 │                 │        │
-│        └─────────────────┼─────────────────┘        │
-│                          │                          │
-│           ┌──────────────▼──────────────┐           │
-│           │        OS Network Stack     │           │
-│           │                             │           │
-│           │  ┌─────────────────────────┐│           │
-│           │  │     VPN Interface       ││           │
-│           │  │    (tun0/tap0)          ││  ←── ALL traffic
-│           │  │                         ││      goes here
-│           │  └─────────────────────────┘│           │
-│           └─────────────┬───────────────┘           │
-│                         │                           │
-│                    ┌────▼────┐                      │
-│                    │   VPN   │                      │
-│                    │ Client  │                      │
-│                    └─────────┘                      │
-└─────────────────────────────────────────────────────┘
-```
+### Server to Client (Return)
 
-**TVPN Phase 1 (Learning Implementation):**
-```
-┌─────────────────────────────────────────────────────┐
-│                Your Computer                        │
-│  ┌───────────┐    ┌─────────────┐   ┌─────────────┐ │
-│  │    App    │    │    App      │   │    App      │ │
-│  └─────┬─────┘    └──────┬──────┘   └──────┬──────┘ │
-│        │                 │                 │        │
-│        └─────────────────┼─────────────────┘        │
-│                          │                          │
-│           ┌──────────────▼──────────────┐           │
-│           │        OS Network Stack     │           │
-│           └─────────────┬───────────────┘           │
-│                         │                           │
-│                    ┌────▼────┐                      │
-│                    │  TVPN   │  ←── Captures SOME   │
-│                    │ Client  │      packets using   │
-│                    │(Packet  │      Npcap           │
-│                    │Capture) │                      │
-│                    └─────────┘                      │
-└─────────────────────────────────────────────────────┘
-```
-
-#### Key Differences:
-
-| Aspect | Production VPN | TVPN Phase 1 |
-|--------|----------------|--------------|
-| **Traffic Routing** | ALL system traffic | Only captured packets |
-| **Integration** | OS network stack | Application-level capture |
-| **Transparency** | Completely transparent | Selective capture |
-| **Performance** | Optimized kernel code | User-space processing |
-| **Complexity** | Full protocol implementation | Learning-focused basics |
-
-#### Why TVPN is Different (and why that's OK):
-
-**Educational Value:**
-- **See the packets**: You can observe exactly what's being captured and tunneled
-- **Understand encryption**: Watch data get encrypted and decrypted
-- **Learn protocols**: Implement the tunneling logic yourself
-
-**Simplicity for Learning:**
-- **No kernel drivers**: Easier to debug and understand
-- **Packet-by-packet**: See individual packets being processed
-- **Incremental**: Build complexity step by step
-
-**Real-World VPN Behavior (Future Phases):**
-```
-Phase 1: Packet capture + UDP tunnel (Learning)
-Phase 2: Add proper key exchange (Security)
-Phase 3: System-level routing (Performance)
-Phase 4: Full VPN features (Production-ready)
-```
-
-### What Happens in TVPN Data Flow:
-
-1. **Windows Client**: "I see a packet going to google.com!"
-2. **Capture**: Npcap grabs the packet before it leaves
-3. **Encrypt**: AES-GCM encrypts the entire IP packet
-4. **Tunnel**: Send encrypted packet to VPN server via UDP
-5. **Linux Server**: "Got encrypted packet from client"
-6. **Decrypt**: Extract original IP packet
-7. **Forward**: Send original packet to google.com via TUN interface
-8. **Response**: Google's response comes back to server
-9. **Encrypt & Return**: Server encrypts response, sends back to client
-10. **Client Inject**: Client decrypts and injects response back into network
-
-This gives you the **learning experience** of implementing VPN concepts without the complexity of production systems!
-
-## Packet Structure
-
-All TVPN packets follow this general structure:
-
-```
-UDP Packet (max 1400 bytes)
-┌────────────────────────────────────────────────────────────────┐
-│                        TVPN Packet                             │
-├─────────────────┬──────────────────────────────────────────────┤
-│  Packet Header  │              Encrypted Payload               │
-│   (20 bytes)    │            (variable length)                 │
-└─────────────────┴──────────────────────────────────────────────┘
-```
-
-### Packet Header Format (20 bytes)
-
-```
- 0                   1                   2                   3
- 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-├─┬─┬─┬─┬─┬─┬─┬─┼─┬─┬─┬─┬─┬─┬─┬─┼─┬─┬─┬─┬─┬─┬─┬─┼─┬─┬─┬─┬─┬─┬─┬─┤
-│ Version │  Type │         Payload Length        │   Reserved  │
-├─┴─┴─┴─┴─┴─┴─┴─┼─┴─┴─┴─┴─┴─┴─┴─┼─┴─┴─┴─┴─┴─┴─┴─┼─┴─┴─┴─┴─┴─┴─┴─┤
-│                        Sequence Number                        │
-├─┬─┬─┬─┬─┬─┬─┬─┼─┬─┬─┬─┬─┬─┬─┬─┼─┬─┬─┬─┬─┬─┬─┬─┼─┬─┬─┬─┬─┬─┬─┬─┤
-│                         Timestamp                             │
-│                        (64-bit)                               │
-├─┴─┴─┴─┴─┴─┴─┴─┼─┴─┴─┴─┴─┴─┴─┴─┼─┴─┴─┴─┴─┴─┴─┴─┼─┴─┴─┴─┴─┴─┴─┴─┤
-│                      (continued)                              │
-└─┬─┬─┬─┬─┬─┬─┬─┴─┬─┬─┬─┬─┬─┬─┬─┴─┬─┬─┬─┬─┬─┬─┬─┴─┬─┬─┬─┬─┬─┬─┬─┘
-```
-
-#### Header Fields:
-
-- **Version** (4 bits): Protocol version, currently `1`
-- **Type** (4 bits): Message type (see Message Types below)
-- **Payload Length** (16 bits): Length of encrypted payload in bytes
-- **Reserved** (8 bits): Reserved for future use, must be `0`
-- **Sequence Number** (32 bits): Packet sequence number for ordering and replay protection
-- **Timestamp** (64 bits): Unix timestamp in seconds when packet was created
+1. **Capture:** pcap captures return traffic (dst = client IP)
+2. **Encrypt:** AES-256-GCM with random nonce
+3. **Package:** Concatenate nonce + ciphertext
+4. **Send:** UDP packet to client's tunnel address
+5. **Client receives:** UDP payload
+6. **Decrypt:** Extract nonce, decrypt ciphertext
+7. **Inject:** WinDivert injection back into Windows stack
 
 ## Message Types
 
-TVPN defines 5 message types:
+There is only one message type: **Encrypted IP Packet**
+
+No control messages, handshakes, or keepalives. Pure stateless tunneling.
+
+## Connection Establishment
+
+**None!**
+
+TVPN is completely stateless:
+- No handshake
+- No session establishment
+- No connection tracking
+- No keepalives
+
+Client simply starts sending encrypted packets, server simply processes them.
+
+## Error Handling
+
+### Decryption Failures
+
+If packet cannot be decrypted:
+- Log error
+- Drop packet
+- Continue processing
+
+**No retransmission** - UDP is best-effort.
+
+### Invalid Packets
+
+If packet is too small, malformed, or invalid:
+- Log error
+- Drop packet
+- Continue processing
+
+## Protocol Limitations
+
+1. **No authentication:** Anyone with the key can connect
+2. **No replay protection:** Same nonce = same ciphertext (unlikely with random nonces)
+3. **No fragmentation handling:** Large packets may be fragmented by UDP layer
+4. **No packet ordering:** UDP provides no ordering guarantees
+5. **No connection state:** Completely stateless
+
+## Security Properties
+
+**Provides:**
+- Confidentiality (if key is secret)
+- Integrity (via AES-GCM auth tag)
+- Protection against passive eavesdropping
+
+**Does NOT provide:**
+- Forward secrecy
+- Identity authentication
+- Protection against active attacks
+- Key exchange
+
+## Example Packet Traces
+
+### Ping to 8.8.8.8 (Outbound)
 
 ```
-┌─────┬─────────────────┬─────────────────────────────────────────┐
-│Code │      Name       │              Description                │
-├─────┼─────────────────┼─────────────────────────────────────────┤
-│  1  │ HANDSHAKE       │ Client initiates connection to server   │
-│  2  │ HANDSHAKE_RESP  │ Server responds to handshake            │
-│  3  │ DATA            │ Encrypted IP packet data                │
-│  4  │ KEEPALIVE       │ Keep connection alive (no payload)      │
-│  5  │ DISCONNECT      │ Graceful connection termination         │
-└─────┴─────────────────┴─────────────────────────────────────────┘
+Original IP packet: 84 bytes
+  Version: 4
+  Protocol: ICMP (1)
+  Src: 192.168.1.100
+  Dst: 8.8.8.8
+  ICMP Echo Request
+
+Encrypted packet: 100 bytes
+  84 (IP packet) + 16 (GCM tag)
+
+UDP payload: 112 bytes
+  12 (nonce) + 100 (encrypted)
+
+Total UDP packet: ~140 bytes
+  20 (IP header) + 8 (UDP header) + 112 (payload)
 ```
 
-## Message Flow
-
-### Connection Establishment
+### Ping Reply (Return)
 
 ```
-Client                                Server
-  │                                     │
-  │── HANDSHAKE ──────────────────────→ │
-  │                                     │ (Validate PSK)
-  │                                     │
-  │←─────────────── HANDSHAKE_RESP ──── │
-  │                                     │
-  │── DATA (encrypted IP packets) ────→ │
-  │←───────── DATA (encrypted resp) ────│
-  │                                     │
+Original IP packet: 84 bytes
+  Version: 4
+  Protocol: ICMP (1)
+  Src: 8.8.8.8
+  Dst: 192.168.1.100
+  ICMP Echo Reply
+
+[Same encryption process]
+
+UDP payload: 112 bytes
+  Sent back to client's source address/port
 ```
 
-### Data Transfer
-
-```
-Client                                Server
-  │                                     │
-  │── DATA(IP packet) ────────────────→ │ ──→ Internet
-  │                                     │      │
-  │                            Internet │←─────┘
-  │←─────────────── DATA(response) ──── │
-  │                                     │
-```
-
-## Handshake Protocol Details
-
-### Authentication Method
-
-TVPN Phase 1 uses **Pre-Shared Key (PSK)** authentication:
-- Both client and server share the same secret key
-- Key is configured in TOML files (base64 encoded)
-- **Important**: PSK must be securely distributed out-of-band
-
-### HANDSHAKE Message (Type 1)
-
-#### Payload Structure (52 bytes)
-
-```
-HANDSHAKE Payload:
-┌────────────────────────────────────────────────────────────┐
-│                       Client ID                            │
-│                      (16 bytes)                            │
-│                    UUID v4 format                          │
-├────────────────────────────────────────────────────────────┤
-│  Protocol Ver │   Capabilities   │      Reserved           │
-│   (1 byte)    │    (4 bytes)     │     (3 bytes)           │
-├────────────────────────────────────────────────────────────┤
-│                   Challenge Nonce                          │
-│                     (16 bytes)                             │
-│                 Random bytes for PSK proof                 │
-├────────────────────────────────────────────────────────────┤
-│                 PSK Authentication                         │
-│                     (16 bytes)                             │
-│            HMAC-SHA256(PSK, nonce)[0:16]                   │
-└────────────────────────────────────────────────────────────┘
-```
-
-#### Field Details:
-
-- **Client ID** (16 bytes): UUID identifying this client session
-- **Protocol Version** (1 byte): Must match server version (currently `1`)
-- **Capabilities** (4 bytes): Feature flags (all zeros for Phase 1)
-- **Reserved** (3 bytes): Must be zero, for future extensions
-- **Challenge Nonce** (16 bytes): Random bytes to prevent replay attacks
-- **PSK Authentication** (16 bytes): First 16 bytes of HMAC-SHA256(PSK, nonce)
-
-#### PSK Authentication Calculation:
-
-```rust
-// Pseudocode for PSK auth
-let challenge_nonce = generate_random_16_bytes();
-let psk_bytes = base64_decode(preshared_key);
-let auth_full = hmac_sha256(psk_bytes, challenge_nonce);
-let psk_auth = auth_full[0..16];  // Take first 16 bytes
-```
-
-### HANDSHAKE_RESP Message (Type 2)
-
-#### Payload Structure (Variable length: 36-100 bytes)
-
-```
-HANDSHAKE_RESP Payload:
-┌─────────────────────────────────────────────────────────────┐
-│ Status│              Server Response                        │
-│(1 byte│                (Variable)                           │
-├───────┴─────────────────────────────────────────────────────┤
-│                                                             │
-│  If Status == 0 (Success):                                  │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │                 Assigned VPN IP                         ││
-│  │                   (4 or 16 bytes)                       ││
-│  │               IPv4 or IPv6 address                      ││
-│  ├─────────────────────────────────────────────────────────┤│
-│  │              Server Capabilities                        ││
-│  │                   (4 bytes)                             ││
-│  ├─────────────────────────────────────────────────────────┤│
-│  │              Response Authentication                    ││
-│  │                   (16 bytes)                            ││
-│  │         HMAC-SHA256(PSK, client_nonce + "RESP")         ││
-│  └─────────────────────────────────────────────────────────┘│
-│                                                             │
-│  If Status != 0 (Error):                                    │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │                 Error Message                           ││
-│  │                (Variable length)                        ││
-│  │              UTF-8 string, max 64 bytes                 ││
-│  └─────────────────────────────────────────────────────────┘│
-└─────────────────────────────────────────────────────────────┘
-```
-
-#### Status Codes:
-
-```
-┌──────┬─────────────────┬─────────────────────────────────────┐
-│ Code │      Name       │            Description              │
-├──────┼─────────────────┼─────────────────────────────────────┤
-│  0   │ SUCCESS         │ Handshake accepted                  │
-│  1   │ INVALID_PSK     │ Pre-shared key authentication failed│
-│  2   │ VERSION_MISMATCH│ Unsupported protocol version        │
-│  3   │ SERVER_FULL     │ Server at maximum client capacity   │
-│  4   │ MALFORMED       │ Invalid handshake packet format     │
-│  5   │ REPLAY_ATTACK   │ Nonce reuse or timestamp too old    │
-└──────┴─────────────────┴─────────────────────────────────────┘
-```
-
-### Handshake Flow in Detail
-
-#### Step 1: Client Initiation
-
-```
-Client generates:
-┌─────────────────────────────────────────────────────────────┐
-│ client_id = uuid4()                                         │
-│ nonce = random_16_bytes()                                   │
-│ psk_auth = hmac_sha256(psk, nonce)[0:16]                    │
-│                                                             │
-│ Sends HANDSHAKE packet with:                                │
-│ ├─ client_id                                                │
-│ ├─ protocol_version = 1                                     │
-│ ├─ capabilities = 0                                         │
-│ ├─ nonce                                                    │
-│ └─ psk_auth                                                 │
-└─────────────────────────────────────────────────────────────┘
-```
-
-#### Step 2: Server Validation
-
-```
-Server receives HANDSHAKE:
-┌─────────────────────────────────────────────────────────────┐
-│ 1. Extract nonce from packet                                │
-│ 2. Calculate expected_auth = hmac_sha256(psk, nonce)[0:16]  │
-│ 3. Compare expected_auth with received psk_auth             │
-│ 4. Check protocol version                                   │
-│ 5. Check timestamp not too old                              │
-│ 6. Store client_id for session tracking                     │
-│                                                             │
-│ If valid:                                                   │
-│ ├─ Assign VPN IP (e.g., 10.8.0.2)                           │
-│ ├─ Calculate response_auth = hmac_sha256(psk, nonce+"RESP") │
-│ └─ Send SUCCESS response                                    │
-│                                                             │
-│ If invalid:                                                 │
-│ └─ Send appropriate error code                              │
-└─────────────────────────────────────────────────────────────┘
-```
-
-#### Step 3: Client Verification
-
-```
-Client receives HANDSHAKE_RESP:
-┌─────────────────────────────────────────────────────────────┐
-│ 1. Check status code                                        │
-│                                                             │
-│ If SUCCESS:                                                 │
-│ ├─ Extract assigned VPN IP                                  │
-│ ├─ Calculate expected = hmac_sha256(psk, nonce+"RESP")      │
-│ ├─ Verify response_auth matches expected                    │
-│ ├─ Store VPN IP for session                                 │
-│ └─ Connection established!                                  │
-│                                                             │
-│ If ERROR:                                                   │
-│ ├─ Log error message                                        │
-│ └─ Connection failed                                        │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Security Considerations
-
-#### Replay Attack Prevention:
-- **Nonce uniqueness**: Each handshake uses fresh random nonce
-- **Timestamp validation**: Server rejects packets older than 60 seconds
-- **Session tracking**: Server remembers recent nonces
-
-#### PSK Security:
-- **Key length**: 256-bit (32 bytes) minimum
-- **Key distribution**: Must be shared securely out-of-band
-- **Key rotation**: Should be changed periodically (not automated in Phase 1)
-
-#### Authentication Strength:
-- **HMAC-SHA256**: Industry standard, cryptographically secure
-- **Truncated MAC**: 16 bytes provides 128-bit security level
-- **Bidirectional proof**: Both sides prove knowledge of PSK
-
-### Example Handshake Exchange
-
-```
-Client → Server: HANDSHAKE
-┌─────────────────────────────────────────────────────────────┐
-│ Header: version=1, type=1, payload_len=52, seq=1            │
-│ Payload:                                                    │
-│   client_id: 550e8400-e29b-41d4-a716-446655440000           │
-│   protocol_ver: 1                                           │
-│   capabilities: 0x00000000                                  │
-│   nonce: 0x1234567890abcdef1234567890abcdef                 │
-│   psk_auth: 0xa1b2c3d4e5f6...                               │
-└─────────────────────────────────────────────────────────────┘
-
-Server → Client: HANDSHAKE_RESP
-┌─────────────────────────────────────────────────────────────┐
-│ Header: version=1, type=2, payload_len=25, seq=1            │
-│ Payload:                                                    │
-│   status: 0 (SUCCESS)                                       │
-│   assigned_ip: 10.8.0.2                                     │
-│   capabilities: 0x00000000                                  │
-│   response_auth: 0xf6e5d4c3b2a1...                          │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## DATA Message (Type 3)
-
-### Purpose
-DATA messages carry the actual tunneled IP packets - this is where the "VPN" magic happens. Each DATA message contains one encrypted IP packet that was captured from the client's network interface.
-
-### Encryption Method
-- **Algorithm**: AES-256-GCM (Galois/Counter Mode)
-- **Key Derivation**: SHA-256(PSK + "DATA-KEY")  
-- **Nonce**: 12 bytes (96 bits) random per packet
-- **Authentication**: Built-in with GCM mode (128-bit tag)
-
-### Payload Structure (Variable length)
-
-```
-DATA Payload (Encrypted):
-┌─────────────────────────────────────────────────────────────┐
-│                    GCM Nonce                                │
-│                   (12 bytes)                                │
-│               Random per packet                             │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│                 Encrypted Data                              │
-│               (Variable length)                             │
-│                                                             │
-│  Contains:                                                  │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │              Original IP Packet                         ││
-│  │             (Captured packet)                           ││
-│  │                                                         ││
-│  │  ┌─────────────────────────────────────────────────────┐││
-│  │  │ IP Header (20+ bytes)                               │││
-│  │  │ src: 192.168.1.100                                  │││
-│  │  │ dst: 142.250.185.46 (google.com)                    │││
-│  │  ├─────────────────────────────────────────────────────┤││
-│  │  │ TCP/UDP/ICMP Header                                 │││
-│  │  ├─────────────────────────────────────────────────────┤││
-│  │  │ Application Data                                    │││
-│  │  │ "GET / HTTP/1.1\r\nHost: google.com..."             │││
-│  │  └─────────────────────────────────────────────────────┘││
-│  └─────────────────────────────────────────────────────────┘│
-├─────────────────────────────────────────────────────────────┤
-│                 GCM Authentication Tag                      │
-│                     (16 bytes)                              │
-│              Proves integrity & authenticity                │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Encryption Process
-
-#### Client Side (Outbound):
-```
-1. Capture IP packet from network interface
-   ├─ Original packet: 1480 bytes
-   └─ Destination: google.com
-
-2. Generate encryption materials
-   ├─ nonce = random_12_bytes()
-   ├─ key = sha256(psk + "DATA-KEY")[0:32]
-   └─ aad = tvpn_header (for additional auth)
-
-3. Encrypt with AES-GCM
-   ├─ Input: original_ip_packet
-   ├─ Key: derived_key
-   ├─ Nonce: random_nonce
-   ├─ AAD: tvpn_header
-   └─ Output: ciphertext + auth_tag
-
-4. Create TVPN packet
-   ├─ Header: version=1, type=3, payload_len=X, seq=N
-   ├─ Nonce: random_nonce (12 bytes)
-   ├─ Encrypted data: ciphertext
-   └─ Auth tag: auth_tag (16 bytes)
-
-5. Send via UDP to server
-```
-
-#### Server Side (Processing):
-```
-1. Receive TVPN DATA packet
-   ├─ Validate header
-   └─ Extract nonce, ciphertext, auth_tag
-
-2. Decrypt with AES-GCM
-   ├─ Key: sha256(psk + "DATA-KEY")[0:32]
-   ├─ Nonce: extracted_nonce
-   ├─ AAD: tvpn_header
-   ├─ Verify: auth_tag
-   └─ Output: original_ip_packet
-
-3. Forward to internet
-   ├─ Inject packet into TUN interface
-   ├─ Linux routing handles forwarding
-   └─ NAT translates source IP
-
-4. Process response (when it arrives)
-   ├─ Capture response from TUN interface
-   ├─ Encrypt response packet
-   ├─ Send back to client
-   └─ Client decrypts and injects
-```
-
-### Size Calculations
-
-```
-Maximum DATA payload calculation:
-┌─────────────────────────────────────────────────────────────┐
-│ Available TVPN payload space: 1380 bytes                   │
-│ ├─ GCM Nonce: 12 bytes                                     │
-│ ├─ GCM Auth Tag: 16 bytes                                  │
-│ └─ Available for IP packet: 1352 bytes                     │
-│                                                             │
-│ Therefore:                                                  │
-│ ├─ Maximum original IP packet: 1352 bytes                  │
-│ ├─ Typical Ethernet packet: 1500 bytes                     │
-│ └─ Result: Large packets need fragmentation                 │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## KEEPALIVE Message (Type 4)
-
-### Purpose
-Maintain the VPN connection when no data is being transmitted. Prevents NAT timeouts and detects connection failures.
-
-### Payload Structure
-```
-KEEPALIVE Payload: EMPTY (0 bytes)
-┌─────────────────────────────────────────────────────────────┐
-│                    No payload data                          │
-│                                                             │
-│ The TVPN header is sufficient:                              │
-│ ├─ version=1, type=4, payload_len=0                        │
-│ ├─ sequence number (for tracking)                           │
-│ └─ timestamp (for freshness)                                │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Keepalive Behavior
-
-#### Client Behavior:
-```
-Send KEEPALIVE when:
-├─ No DATA packets sent for 30 seconds
-├─ No response from server for 60 seconds  
-└─ Application idle but connection needed
-
-KEEPALIVE schedule:
-├─ Interval: 30 seconds during idle
-├─ Timeout: 90 seconds without server response
-└─ Action: Reconnect if timeout exceeded
-```
-
-#### Server Behavior:
-```
-Respond to KEEPALIVE:
-├─ Receive KEEPALIVE from client
-├─ Update client's last-seen timestamp
-├─ Send KEEPALIVE response back to client
-└─ Reset client timeout timer
-
-Clean up dead connections:
-├─ Mark client inactive after 120 seconds
-├─ Release assigned VPN IP address
-└─ Clean up routing table entries
-```
-
-### Example KEEPALIVE Exchange
-```
-Client → Server: KEEPALIVE
-┌─────────────────────────────────────────────────────────────┐
-│ Header: version=1, type=4, payload_len=0, seq=42           │
-│ Payload: (empty)                                            │
-└─────────────────────────────────────────────────────────────┘
-
-Server → Client: KEEPALIVE (response)
-┌─────────────────────────────────────────────────────────────┐
-│ Header: version=1, type=4, payload_len=0, seq=43           │
-│ Payload: (empty)                                            │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## DISCONNECT Message (Type 5)
-
-### Purpose
-Gracefully terminate the VPN connection, allowing both sides to clean up resources properly.
-
-### Payload Structure (Variable: 0-64 bytes)
-
-```
-DISCONNECT Payload:
-┌─────────────────────────────────────────────────────────────┐
-│ Reason Code│                Reason Message                  │
-│  (1 byte)  │              (0-63 bytes)                      │
-│            │             UTF-8 string                       │
-├────────────┴────────────────────────────────────────────────┤
-│                                                             │
-│ Examples:                                                   │
-│ ├─ Code 0: "Normal shutdown"                                │
-│ ├─ Code 1: "Network error"                                  │
-│ ├─ Code 2: "Authentication expired"                         │
-│ └─ Code 3: "Server maintenance"                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Disconnect Reason Codes
-
-```
-┌──────┬─────────────────┬─────────────────────────────────────┐
-│ Code │      Name       │            Description              │
-├──────┼─────────────────┼─────────────────────────────────────┤
-│  0   │ NORMAL          │ User-requested disconnection        │
-│  1   │ NETWORK_ERROR   │ Network connectivity issues         │
-│  2   │ AUTH_EXPIRED    │ Session authentication expired      │
-│  3   │ SERVER_SHUTDOWN │ Server is shutting down             │
-│  4   │ CLIENT_ERROR    │ Client-side error occurred          │
-│  5   │ PROTOCOL_ERROR  │ Protocol violation detected         │
-│  255 │ UNKNOWN         │ Reason not specified                │
-└──────┴─────────────────┴─────────────────────────────────────┘
-```
-
-### Disconnect Flow
-
-#### Client-Initiated Disconnect:
-```
-1. User presses Ctrl+C or closes application
-   └─ Client decides to disconnect
-
-2. Send DISCONNECT message
-   ├─ reason_code = 0 (NORMAL)
-   ├─ message = "User requested shutdown"
-   └─ Wait up to 5 seconds for server ACK
-
-3. Clean up local resources
-   ├─ Stop packet capture
-   ├─ Close UDP socket
-   ├─ Clear session state
-   └─ Exit application
-
-Server response:
-├─ Receive DISCONNECT from client
-├─ Send DISCONNECT ACK back to client
-├─ Release client's VPN IP
-├─ Clean up routing entries
-└─ Remove from active sessions
-```
-
-#### Server-Initiated Disconnect:
-```
-Scenarios:
-├─ Server shutting down for maintenance
-├─ Client violated protocol rules
-├─ Authentication session expired
-└─ Resource exhaustion
-
-Process:
-1. Send DISCONNECT to client
-   ├─ appropriate reason_code
-   └─ descriptive message
-
-2. Wait briefly for client ACK (optional)
-
-3. Clean up server resources
-   ├─ Release VPN IP assignment
-   ├─ Remove routing entries
-   └─ Close session
-```
-
-### Example DISCONNECT Exchange
-
-```
-Client → Server: DISCONNECT (normal shutdown)
-┌─────────────────────────────────────────────────────────────┐
-│ Header: version=1, type=5, payload_len=21, seq=99           │
-│ Payload:                                                    │
-│   reason_code: 0                                            │
-│   message: "User requested shutdown"                        │
-└─────────────────────────────────────────────────────────────┘
-
-Server → Client: DISCONNECT (acknowledgment)
-┌─────────────────────────────────────────────────────────────┐
-│ Header: version=1, type=5, payload_len=9, seq=100           │
-│ Payload:                                                    │
-│   reason_code: 0                                            │
-│   message: "Goodbye"                                        │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-**Protocol Summary:**
-
-1. **HANDSHAKE/HANDSHAKE_RESP**: Establish secure connection with PSK authentication
-2. **DATA**: Tunnel encrypted IP packets bidirectionally  
-3. **KEEPALIVE**: Maintain connection during idle periods
-4. **DISCONNECT**: Gracefully terminate connection
+## Comparison to Real VPN Protocols
+
+| Feature | TVPN | OpenVPN | WireGuard | IPsec |
+|---------|------|---------|-----------|-------|
+| Key Exchange | None (PSK) | TLS | Noise Protocol | IKE |
+| Encryption | AES-GCM | AES-GCM | ChaCha20-Poly1305 | AES-GCM |
+| Transport | UDP | UDP/TCP | UDP | UDP |
+| Handshake | No | Yes | Yes | Yes |
+| State | Stateless | Stateful | Stateful | Stateful |
+| Auth | PSK | Certificates | Public keys | Certificates/PSK |
+
+## Future Improvements
+
+To make this production-ready, would need:
+
+1. **Key exchange:** Diffie-Hellman or similar
+2. **Authentication:** Certificate-based or public key
+3. **Handshake:** Establish session before data transfer
+4. **Forward secrecy:** Ephemeral keys per session
+5. **Replay protection:** Sequence numbers
+6. **Fragmentation:** Handle large packets
+7. **Keepalives:** Detect dead connections
+
+**But for learning, the current simple protocol is perfect!**

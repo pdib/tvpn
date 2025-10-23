@@ -1,481 +1,385 @@
 # TVPN Client Setup Guide
 
-This guide will help you set up the TVPN client on your Windows machine to connect to your custom TVPN server.
+Complete guide to setting up the Windows client.
 
 ## Prerequisites
 
 ### System Requirements
-- Windows 10 or Windows 11 (64-bit)
-- Administrator privileges (required for packet capture)
-- Active internet connection
-- Rust development environment (for building client tools)
 
-### Server Requirements
-- TVPN server must be running and accessible on UDP port 51820
-- Pre-shared key from server configuration
-- Server IP address
+- **Operating System:** Windows 10/11 (64-bit)
+- **Administrator Access:** Required (non-negotiable)
+- **Network:** Internet connection
+- **Firewall:** Must allow outbound UDP on port 8080
+
+### Software Requirements
+
+- **Rust toolchain:** Latest stable (1.70+)
+- **WinDivert:** 2.2.0 or later
+- **PowerShell:** 5.1 or later (built into Windows)
 
 ## Installation Steps
 
-### Step 1: Install Rust Development Environment
+### 1. Install Rust
 
-If you don't have Rust installed:
-
-1. **Download Rust installer:**
-   - Visit [rustup.rs](https://rustup.rs/)
-   - Download the Windows installer
-
-2. **Run the installer:**
-   ```powershell
-   # Download and run rustup-init.exe
-   Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile "rustup-init.exe"
-   .\rustup-init.exe
-   ```
-
-3. **Restart your PowerShell** to update PATH
-
-4. **Verify installation:**
-   ```powershell
-   rustc --version
-   cargo --version
-   ```
-
-### Step 2: Install Npcap Driver
-
-TVPN requires Npcap for packet capture on Windows:
-
-1. **Download Npcap:**
-   - Go to [npcap.com](https://npcap.com/)
-   - Download the latest version
-
-2. **Install Npcap:**
-   - Run installer as Administrator
-   - **Important:** Check "Install Npcap in WinPcap API-compatible Mode"
-   - Complete installation and reboot if prompted
-
-3. **Verify installation:**
-   ```powershell
-   # Check if Npcap service is running
-   Get-Service npf
-   ```
-
-### Step 3: Build TVPN Client
-
-1. **Clone the repository:**
-   ```powershell
-   git clone https://github.com/yourusername/tvpn.git
-   cd tvpn
-   ```
-
-2. **Build the client:**
-   ```powershell
-   cargo build --release --bin tvpn-client
-   ```
-
-3. **Verify build:**
-   ```powershell
-   .\target\release\tvpn-client.exe --version
-   ```
-
-### Step 4: Get Pre-Shared Key from Server
-
-You need the pre-shared key that was generated during server setup:
-
-1. **On the server**, get the key:
-   ```bash
-   # View the key from server configuration
-   sudo grep preshared_key /etc/tvpn/server.toml
-   ```
-
-2. **Copy the key** - you'll need it for client configuration
-
-### Step 5: Configure TVPN Client
-
-#### Create Client Configuration
+Download and run [rustup-init.exe](https://rustup.rs/):
 
 ```powershell
-# Create configuration directory
-New-Item -Path "C:\TVPN" -ItemType Directory -Force
+# Install Rust with default settings
+rustup-init.exe
 
-# Create client configuration file
-@"
-[client]
-# Server connection details
-server_address = "YOUR_SERVER_IP:51820"
-
-# Network interface to capture (auto-detect primary interface)
-capture_interface = "auto"
-
-# Local virtual IP (assigned by server)
-virtual_ip = "10.8.0.2"
-
-[security]
-# Pre-shared key (must match server)
-preshared_key = "PASTE_YOUR_PRESHARED_KEY_HERE"
-
-# Encryption settings
-cipher = "aes-256-gcm"
-auth_tag_size = 16
-
-[logging]
-level = "info"
-file = "C:\TVPN\client.log"
-
-[network]
-# DNS servers to use when connected
-dns_servers = ["1.1.1.1", "8.8.8.8"]
-
-# Routes to capture (empty = capture all traffic)
-capture_routes = []
-"@ | Out-File -FilePath "C:\TVPN\client.toml" -Encoding UTF8
+# After installation, restart PowerShell and verify
+cargo --version
+rustc --version
 ```
 
-**Replace these values:**
-- `YOUR_SERVER_IP` with your actual server IP
-- `PASTE_YOUR_PRESHARED_KEY_HERE` with the key from your server
+### 2. Install WinDivert
 
-#### List Network Interfaces (Optional)
+**Option A: Automatic (via build script)**
 
-To see available network interfaces:
-```powershell
-# List interfaces for manual configuration
-.\target\release\tvpn-client.exe --list-interfaces
-```
-
-## Configuration Verification
-
-### Step 1: Test Client Binary
+The client's `build.rs` automatically downloads WinDivert, but you may want to install it system-wide:
 
 ```powershell
-# Test client can read configuration
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --test-config
+# Download WinDivert 2.2.2
+Invoke-WebRequest -Uri "https://github.com/basil00/Divert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip" -OutFile "WinDivert.zip"
+
+# Extract
+Expand-Archive -Path "WinDivert.zip" -DestinationPath "C:\WinDivert"
+
+# Add to PATH (optional)
+$env:Path += ";C:\WinDivert\x64"
 ```
 
-### Step 2: Test Server Connectivity
+**Option B: Let build script handle it**
+
+Just build the project - `build.rs` downloads WinDivert automatically.
+
+### 3. Clone and Build TVPN
 
 ```powershell
-# Test UDP connectivity to server
-Test-NetConnection -ComputerName YOUR_SERVER_IP -Port 51820
-
-# Test with TVPN client
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --test-connection
-```
-
-### Step 3: Test Packet Capture
-
-```powershell
-# Test packet capture (run as Administrator)
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --test-capture
-```
-
-## Running TVPN Client
-
-### Start the VPN Connection
-
-**Always run as Administrator** (required for packet capture):
-
-```powershell
-# Start TVPN client
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml
-```
-
-The client will:
-1. **Connect to server** and establish encrypted tunnel
-2. **Start packet capture** on your primary network interface
-3. **Route traffic** through the VPN tunnel
-4. **Show connection status** and statistics
-
-### Verify VPN is Working
-
-1. **Check your IP address:**
-   ```powershell
-   # Should show server IP, not your real IP
-   Invoke-WebRequest -Uri "https://ipinfo.io/ip" -UseBasicParsing
-   ```
-
-2. **Test DNS resolution:**
-   ```powershell
-   # Should use VPN DNS servers
-   nslookup google.com
-   ```
-
-3. **Check connection status:**
-   ```powershell
-   # In another PowerShell window
-   .\target\release\tvpn-client.exe --config C:\TVPN\client.toml --status
-   ```
-
-### Stop the VPN Connection
-
-```powershell
-# Stop client (Ctrl+C in the running window, or)
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --stop
-```
-
-## Daily Usage
-
-### Starting VPN
-1. **Open PowerShell as Administrator**
-2. **Navigate to TVPN directory:**
-   ```powershell
-   cd C:\path\to\tvpn
-   ```
-3. **Start client:**
-   ```powershell
-   .\target\release\tvpn-client.exe --config C:\TVPN\client.toml
-   ```
-
-### Checking Status
-```powershell
-# Connection status
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --status
-
-# Traffic statistics
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --stats
-
-# View logs
-Get-Content C:\TVPN\client.log -Tail 20
-```
-
-### Stopping VPN
-- **Ctrl+C** in the client window, or
-- Close PowerShell window
-
-## Troubleshooting
-
-### Common Issues
-
-#### "Permission denied" errors
-**Solution:** Always run PowerShell as Administrator
-
-#### "Failed to open capture device"
-**Solutions:**
-1. Verify Npcap is installed:
-   ```powershell
-   Get-Service npf
-   ```
-2. Restart Npcap service:
-   ```powershell
-   Restart-Service npf
-   ```
-3. Reboot system if needed
-
-#### "Connection refused" to server
-**Solutions:**
-1. Check server is running:
-   ```bash
-   # On server
-   sudo systemctl status tvpn-server
-   ```
-2. Check firewall allows UDP 51820:
-   ```bash
-   # On server
-   sudo ufw status | grep 51820
-   ```
-3. Verify server IP and port in client config
-
-#### "Authentication failed"
-**Solution:** Verify pre-shared keys match:
-```powershell
-# Check client key
-Get-Content C:\TVPN\client.toml | Select-String "preshared_key"
-```
-```bash
-# Check server key
-sudo grep preshared_key /etc/tvpn/server.toml
-```
-
-### Advanced Troubleshooting
-
-#### Enable Debug Logging
-```powershell
-# Edit C:\TVPN\client.toml
-# Change: level = "debug"
-
-# Run with verbose output
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --verbose
-```
-
-#### Packet Capture Analysis
-```powershell
-# Capture traffic for analysis
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --capture-file C:\TVPN\debug.pcap
-```
-
-#### Test Without Packet Injection
-```powershell
-# Test tunnel without affecting system routing
-.\target\release\tvpn-client.exe --config C:\TVPN\client.toml --test-mode
-```
-
-## Security Considerations
-
-### Network Security
-- **Always verify** you're connected to VPN before sensitive activities
-- **Monitor logs** for unusual connection patterns  
-- **Use HTTPS** websites when possible (defense in depth)
-
-### System Security
-- **Keep client updated** with latest version
-- **Protect configuration file** - contains pre-shared key
-- **Use strong passwords** for Windows account
-- **Enable Windows Defender** or other antivirus
-
-### VPN Limitations (Phase 1)
-⚠️ **Current limitations:**
-- Pre-shared key authentication (not ideal for production)
-- No forward secrecy
-- Basic encryption implementation
-
-**Future improvements:**
-- Proper key exchange protocol
-- Certificate-based authentication
-- Perfect forward secrecy
-
-## Next Steps
-
-After client setup:
-1. Read [User Guide](user-guide.md) for daily usage tips
-2. Review [Architecture](architecture.md) to understand how it works
-3. Check [Security Guide](security.md) for current limitations
-4. Set up monitoring and log rotation
-
-## Troubleshooting
-
-### Common Connection Issues
-
-#### Issue: "The L2TP connection attempt failed"
-**Solution:**
-1. Verify certificates are properly installed
-2. Check server IP address
-3. Ensure ports 500 and 4500 are not blocked by firewall
-
-```powershell
-# Test connectivity to server
-Test-NetConnection -ComputerName YOUR_SERVER_IP -Port 500
-Test-NetConnection -ComputerName YOUR_SERVER_IP -Port 4500
-```
-
-#### Issue: "Certificate not found"
-**Solution:**
-1. Reinstall certificates:
-   ```powershell
-   .\target\release\tvpn-client.exe install-certs --cert-bundle client-certs --force
-   ```
-
-2. Verify certificate installation:
-   ```powershell
-   .\target\release\tvpn-client.exe list-certs
-   ```
-
-#### Issue: "Connected but no internet"
-**Solution:**
-1. Check DNS settings:
-   ```powershell
-   ipconfig /all
-   ```
-
-2. Test DNS resolution:
-   ```powershell
-   nslookup google.com
-   ```
-
-3. Reset network configuration:
-   ```powershell
-   .\target\release\tvpn-client.exe reset-network
-   ```
-
-### Diagnostic Commands
-
-```powershell
-# Generate diagnostic report
-.\target\release\tvpn-client.exe diagnose --output "diagnostic-report.txt"
-
-# Check Windows event logs
-Get-WinEvent -LogName "Application" | Where-Object {$_.ProviderName -like "*VPN*"} | Select-Object -First 10
-
-# Check network adapters
-Get-NetAdapter | Where-Object {$_.InterfaceDescription -like "*VPN*"}
-```
-
-### Reset Configuration
-
-If you need to completely reset the VPN configuration:
-
-```powershell
-# Remove VPN connection
-.\target\release\tvpn-client.exe remove-connection
-
-# Remove certificates
-.\target\release\tvpn-client.exe remove-certs
-
-# Reset network settings
-.\target\release\tvpn-client.exe reset-network
-```
-
-## Security Considerations
-
-### Certificate Management
-- **Backup certificates** in a secure location
-- **Set calendar reminders** for certificate expiration (1 year)
-- **Never share** your private key files
-
-### Network Security
-- **Use kill switch** when maximum security is required
-- **Monitor for DNS leaks** regularly
-- **Disable IPv6** if not needed to prevent leaks
-
-### System Security
-- **Keep Windows updated** with latest security patches
-- **Use Windows Defender** or other antivirus software
-- **Enable Windows Firewall** when VPN is disconnected
-
-## Maintenance
-
-### Regular Tasks
-
-1. **Weekly:**
-   - Test VPN connection
-   - Check for software updates
-   - Verify external IP matches server
-
-2. **Monthly:**
-   - Check certificate expiration dates
-   - Review connection logs
-   - Test DNS leak protection
-
-3. **Quarterly:**
-   - Update client tools
-   - Review security settings
-   - Backup configuration
-
-### Update Procedures
-
-To update the TVPN client:
-
-```powershell
-# Pull latest code
-git pull origin main
-
-# Rebuild client
+# Clone repository
+git clone https://github.com/yourusername/tvpn.git
+cd tvpn
+
+# Build client (release mode recommended)
 cargo build --release --bin tvpn-client
 
-# Update configuration if needed
-.\target\release\tvpn-client.exe update-config
+# Binary location
+.\target\release\tvpn-client.exe
 ```
+
+## Configuration
+
+### Server Address
+
+Edit `src/client/main.rs` to set your server address:
+
+```rust
+let server_addr = "YOUR_SERVER_IP:8080"; // Change this!
+```
+
+**Then rebuild:**
+```powershell
+cargo build --release --bin tvpn-client
+```
+
+### Pre-Shared Key
+
+The encryption key is in `src/common/crypto.rs`:
+
+```rust
+pub fn get_preshared_key() -> [u8; 32] {
+    // Change this to match your server!
+    *b"your-32-byte-key-here-change-it!"
+}
+```
+
+**Critical:** Client and server must use the same key.
+
+### WinDivert Filter
+
+Edit `src/client/main.rs` to specify which traffic to tunnel:
+
+```rust
+let filter = "outbound and ip and (ip.DstAddr == 8.8.8.8 or ip.DstAddr == 34.117.59.81)";
+```
+
+**Filter syntax:** [WinDivert filter language](https://reqrypt.org/windivert-doc.html#filter_language)
+
+**Examples:**
+
+```rust
+// Only tunnel traffic to specific IP
+let filter = "outbound and ip and ip.DstAddr == 8.8.8.8";
+
+// Tunnel all traffic to specific subnet
+let filter = "outbound and ip and ip.DstAddr >= 10.0.0.0 and ip.DstAddr <= 10.255.255.255";
+
+// Tunnel specific port
+let filter = "outbound and tcp.DstPort == 443";
+
+// Tunnel everything (dangerous!)
+let filter = "outbound and ip";
+```
+
+## Running the Client
+
+### Administrator Required
+
+**The client MUST run as Administrator.**
+
+```powershell
+# Method 1: Right-click PowerShell → "Run as Administrator"
+cd C:\code\tvpn
+.\target\release\tvpn-client.exe
+
+# Method 2: From elevated PowerShell
+Start-Process powershell -Verb RunAs
+cd C:\code\tvpn
+.\target\release\tvpn-client.exe
+```
+
+### Startup Output
+
+```
+[2024-01-15T10:30:00Z INFO  tvpn_client] TVPN Client v0.1.0
+[2024-01-15T10:30:00Z INFO  tvpn_client] Connecting to server: 203.0.113.10:8080
+[2024-01-15T10:30:00Z INFO  tvpn_client] WinDivert filter: outbound and ip and (ip.DstAddr == 8.8.8.8 or ip.DstAddr == 34.117.59.81)
+[2024-01-15T10:30:00Z INFO  tvpn_client] WinDivert handle opened successfully
+[2024-01-15T10:30:00Z INFO  tvpn_client] Client ready, tunneling packets...
+```
+
+### Verification
+
+Once running, test the tunnel:
+
+```powershell
+# Ping a tunneled destination (in separate window)
+ping 8.8.8.8
+
+# You should see:
+# - Client logs showing intercepted packets
+# - Server logs showing decrypted packets
+# - Ping replies coming back
+```
+
+## Troubleshooting
+
+### "Not running with administrator privileges"
+
+**Problem:** Client exits immediately with error.
+
+**Solution:**
+```powershell
+# Check if running as admin
+[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+# If False, restart PowerShell as Administrator
+Start-Process powershell -Verb RunAs
+```
+
+### "Failed to open WinDivert handle"
+
+**Possible causes:**
+
+1. **Not Administrator:** See above
+2. **WinDivert driver not installed:** Rebuild project to trigger build.rs
+3. **Another WinDivert process:** Close other packet capture tools
+4. **Antivirus blocking:** Temporarily disable or whitelist
+
+**Fix:**
+```powershell
+# Reinstall WinDivert driver
+cd target\release
+.\WinDivert64.sys  # Should exist after build
+
+# Rebuild project
+cargo clean
+cargo build --release --bin tvpn-client
+```
+
+### "No packets being captured"
+
+**Problem:** Client runs but no traffic is intercepted.
+
+**Check filter:**
+```rust
+// Too restrictive? Try broader filter
+let filter = "outbound and ip";  // Captures ALL outbound IP traffic
+```
+
+**Verify traffic exists:**
+```powershell
+# Generate traffic to match filter
+ping 8.8.8.8
+curl http://34.117.59.81
+```
+
+### "Packets captured but no replies"
+
+**Problem:** Outbound works, return traffic doesn't.
+
+**Check:**
+
+1. **Server running:** Is server actually receiving packets?
+2. **Server filter:** Server must capture return traffic (src = your dest)
+3. **NAT/Firewall:** Router may be blocking return UDP
+4. **Client listening:** UDP socket bound to correct address?
+
+**Debug:**
+```powershell
+# Client side - check UDP socket
+netstat -an | Select-String "8080"
+
+# Server side - verify traffic
+sudo tcpdump -i any udp port 8080
+```
+
+### "Decryption errors"
+
+**Problem:** Server logs "Failed to decrypt packet"
+
+**Causes:**
+
+1. **Key mismatch:** Client and server have different keys
+2. **Corrupted packets:** Network issues
+3. **Wrong nonce:** Bug in encryption code
+
+**Fix:**
+```powershell
+# Verify keys match
+# Client: src/common/crypto.rs
+# Server: src/common/crypto.rs (must be identical)
+
+# Rebuild both
+cargo build --release --bin tvpn-client
+cargo build --release --bin tvpn-server
+```
+
+## Windows Firewall Rules
+
+Windows Firewall may block the client or tunneled traffic.
+
+### Allow TVPN Client
+
+```powershell
+# Allow client executable
+New-NetFirewallRule -DisplayName "TVPN Client" `
+    -Direction Outbound `
+    -Program "C:\code\tvpn\target\release\tvpn-client.exe" `
+    -Action Allow
+
+# Allow UDP port 8080 outbound
+New-NetFirewallRule -DisplayName "TVPN Tunnel" `
+    -Direction Outbound `
+    -Protocol UDP `
+    -LocalPort 8080 `
+    -Action Allow
+```
+
+### Allow Return Traffic
+
+```powershell
+# Allow inbound UDP on ephemeral port (client's source port)
+New-NetFirewallRule -DisplayName "TVPN Return" `
+    -Direction Inbound `
+    -Protocol UDP `
+    -Action Allow
+```
+
+## Performance Tuning
+
+### Release vs Debug Builds
+
+**Always use release builds for real usage:**
+
+```powershell
+# Debug build (slow, verbose logging)
+cargo build --bin tvpn-client
+
+# Release build (fast, optimized)
+cargo build --release --bin tvpn-client
+```
+
+Performance difference: ~10x faster encryption/decryption.
+
+### Logging Levels
+
+Control log verbosity:
+
+```powershell
+# Maximum verbosity (debug everything)
+$env:RUST_LOG="debug"
+.\target\release\tvpn-client.exe
+
+# Info only (recommended)
+$env:RUST_LOG="info"
+.\target\release\tvpn-client.exe
+
+# Warnings and errors only
+$env:RUST_LOG="warn"
+.\target\release\tvpn-client.exe
+
+# Silence everything
+$env:RUST_LOG="error"
+.\target\release\tvpn-client.exe
+```
+
+## Uninstallation
+
+```powershell
+# Stop client (Ctrl+C)
+
+# Remove build artifacts
+cd C:\code\tvpn
+cargo clean
+
+# Remove WinDivert (if installed system-wide)
+Remove-Item -Recurse "C:\WinDivert"
+
+# Remove firewall rules
+Remove-NetFirewallRule -DisplayName "TVPN Client"
+Remove-NetFirewallRule -DisplayName "TVPN Tunnel"
+Remove-NetFirewallRule -DisplayName "TVPN Return"
+
+# Remove project
+cd ..
+Remove-Item -Recurse "tvpn"
+```
+
+## Security Considerations
+
+### Pre-Shared Key
+
+**Current implementation uses a hardcoded key!**
+
+For production use:
+- Use environment variable or config file
+- Never commit keys to version control
+- Rotate keys regularly
+- Use strong random keys (32 bytes entropy)
+
+### Administrator Privileges
+
+Running as admin is powerful and dangerous:
+- Client can intercept ALL traffic
+- WinDivert driver has kernel access
+- Only run trusted code as admin
+
+### Network Exposure
+
+Client listens on UDP socket for return traffic:
+- Firewall should limit inbound access
+- Only accepts packets from tunnel server
+- Decryption provides some protection
 
 ## Next Steps
 
-After client setup:
-1. Review the [User Guide](user-guide.md) for daily usage tips
-2. Read [Security Guidelines](security.md) for best practices
-3. Set up [monitoring and alerts](troubleshooting.md)
-4. Consider setting up automatic connection on startup
+Once client is running:
 
-## Support
+1. **Test connectivity:** `ping 8.8.8.8`
+2. **Monitor logs:** Watch for errors
+3. **Check server:** Verify server receives packets
+4. **Test return:** Ensure replies come back
+5. **Add routes:** Tunnel more destinations (adjust filter)
 
-For client-specific issues:
-1. Check [Troubleshooting Guide](troubleshooting.md)
-2. Review [FAQ](faq.md)
-3. Run diagnostic tools and check logs
-4. Verify server is running and accessible
+See [User Guide](user-guide.md) for detailed usage instructions.

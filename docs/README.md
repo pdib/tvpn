@@ -1,39 +1,54 @@
 # TVPN Documentation
 
-Welcome to the TVPN (Tiny VPN) documentation. This folder contains all the documentation needed to understand, deploy, and use the TVPN system.
+Welcome to the TVPN (Tiny VPN) documentation. TVPN is a simple educational VPN implementation built in Rust to learn VPN internals.
+
+## What is TVPN?
+
+TVPN is a **learning-focused VPN** that implements a basic encrypted UDP tunnel between Windows and Linux. It captures specific outbound traffic on Windows, encrypts it, sends it through a UDP tunnel to a Linux server, which then forwards it to the internet.
+
+**Important:** This is an educational project, not production-ready software. It demonstrates core VPN concepts without the complexity of full VPN protocols.
 
 ## Documentation Structure
 
 ### Setup and Installation
-- [`installation.md`](installation.md) - Complete installation guide for both server and client
-- [`server-setup.md`](server-setup.md) - Detailed server deployment instructions
-- [`client-setup.md`](client-setup.md) - Windows client configuration guide
+- [`installation.md`](installation.md) - Complete installation guide
+- [`client-setup.md`](client-setup.md) - Windows client setup (detailed)
 
 ### Architecture and Technical Details
 - [`architecture.md`](architecture.md) - System architecture overview
-- [`security.md`](security.md) - Security implementation details
-- [`protocols.md`](protocols.md) - VPN protocols and networking details
+- [`protocol.md`](protocol.md) - Packet format and encryption
+- [`windows-packet-interception.md`](windows-packet-interception.md) - How WinDivert works
 
 ### User Guides
-- [`user-guide.md`](user-guide.md) - Daily usage instructions
+- [`user-guide.md`](user-guide.md) - How to use TVPN
 - [`troubleshooting.md`](troubleshooting.md) - Common issues and solutions
-- [`faq.md`](faq.md) - Frequently asked questions
-
-### Development
-- [`api.md`](api.md) - Internal API documentation
-- [`testing.md`](testing.md) - Testing procedures and guidelines
-- [`contributing.md`](contributing.md) - Development contribution guide
 
 ## Quick Start
 
-1. **Server Setup**: Follow [`server-setup.md`](server-setup.md) to deploy the VPN server
-2. **Client Setup**: Follow [`client-setup.md`](client-setup.md) to configure your Windows client
-3. **Connect**: Use the [`user-guide.md`](user-guide.md) for daily usage
+1. **Server**: Deploy to Linux server using `tools/deploy_server/deploy-server.ps1`
+2. **Client**: Build on Windows and run as Administrator
+3. **Connect**: Traffic matching the filter is automatically tunneled
 
-## Support
+## Key Features
 
-For issues and troubleshooting, check [`troubleshooting.md`](troubleshooting.md) first, then refer to the [`faq.md`](faq.md).
+- ✅ **Simple encrypted UDP tunnel** using AES-256-GCM
+- ✅ **Windows client** using WinDivert for packet capture/injection
+- ✅ **Linux server** using raw sockets for packet forwarding
+- ✅ **Educational focus** - easy to understand code
+- ⚠️ **Pre-shared key** authentication (not production-ready)
+
+## Platform Requirements
+
+- **Client:** Windows 10/11 (64-bit) - requires Administrator privileges
+- **Server:** Linux (Ubuntu/Debian recommended) - requires root privileges
 
 ## Project Status
 
-This is a personal VPN project focused on simplicity and security for single-user scenarios.
+This is an educational VPN implementation for learning purposes. It demonstrates:
+- Packet capture on Windows
+- Symmetric encryption
+- UDP tunneling
+- Packet injection
+- Basic VPN routing
+
+**Not suitable for production use.**

@@ -282,18 +282,6 @@ fn encrypt_and_send_packet(
                         println!("  ❌ Failed to send to VPN server: {}", e);
                     }
                 }
-
-                // Test decryption to verify it works (for debugging)
-                match crypto.decrypt_packet(&nonce, &encrypted_data) {
-                    Ok(decrypted) => {
-                        if decrypted == ip_packet {
-                            println!("  ✅ Decryption verified - round trip successful!");
-                        } else {
-                            println!("  ❌ Decryption mismatch!");
-                        }
-                    }
-                    Err(e) => println!("  ❌ Decryption failed: {}", e),
-                }
             }
             Err(e) => println!("  ❌ Encryption failed: {}", e),
         }

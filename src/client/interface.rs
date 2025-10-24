@@ -67,27 +67,6 @@ pub fn list_interfaces() -> Result<(), Error> {
     Ok(())
 }
 
-/// Finds the best interface for internet traffic capture
-// pub fn find_best_interface() -> Result<Device, Error> {
-//     let devices = Device::list()?;
-
-//     // First, try to find a likely internet interface
-//     for device in &devices {
-//         if is_likely_internet_interface(device) {
-//             return Ok(device.clone());
-//         }
-//     }
-
-//     // Fallback: any connected non-loopback interface
-//     for device in &devices {
-//         if is_connected_and_non_loopback(device) {
-//             return Ok(device.clone());
-//         }
-//     }
-
-//     Err(pcap::Error::TimeoutExpired)
-// }
-
 /// Finds an interface by its exact name
 pub fn find_interface_by_name(name: &str) -> Result<Device, Error> {
     let devices = Device::list()?;
